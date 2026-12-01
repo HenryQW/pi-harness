@@ -19,18 +19,17 @@ The **Pi host** runs Pi. The **Approval Mac** shows the 1Password prompt.
 | Computer | Requirement |
 | --- | --- |
 | Pi host | Save the Approval Mac in Herdr. The saved SSH login must reach the Approval Mac’s desktop account without a password prompt. |
-| Approval Mac | Open the Pi host in Herdr 0.9.5 or later. Keep the Herdr connection open. |
-| SSH server on the Pi host | Allow reverse Unix socket forwarding for the Pi host account. |
+| Approval Mac | Allow SSH access to the desktop account and Unix socket forwarding. |
 
-1. In Pi, run `/1password` and select the Approval Mac.
+In Pi, run `/1password` and select the Approval Mac.
 
 Ask Pi for a vault or item list. If 1Password prompts on the Approval Mac, approve with Touch ID.
 
-Pi starts the approval terminal only when a list needs it. It uses your existing SSH keys and starts no login service. If the prompt does not appear, [start approval in Terminal](#start-approval-in-terminal).
+Pi starts the approval terminal when the first list needs it. One dedicated outbound SSH connection starts a Pi-managed pseudo-terminal on the Approval Mac. A local Unix socket forward connects Pi to a private socket on that Mac. The terminal checks the selected Mac’s identity. Pi uses the login from the saved Herdr profile. If the prompt does not appear, [start approval in Terminal](#start-approval-in-terminal).
 
 ### Start approval in Terminal
 
-Use this procedure for named action grants, a separate login for discovery, or a missing Herdr connection.
+Use this procedure for named action grants, a separate login for discovery, or a foreground connection.
 
 1. In Pi, run `/1password pair`.
 2. Select the Approval Mac if Pi shows the picker.
@@ -109,7 +108,7 @@ Use a separate, unprivileged login in the Pi host’s Herdr profile for action g
 
 ### End approval
 
-Lock 1Password to end its approvals. Exit Pi to close the approval terminal that Pi started. For a foreground connection, close the approval terminal on the Approval Mac. The shared Herdr connection stays open.
+Lock 1Password to end its approvals. Exit Pi to close the approval terminal that Pi started. For a foreground connection, close the approval terminal on the Approval Mac.
 
 If your pairing uses a launcher key, follow these steps to remove that pairing.
 
@@ -119,14 +118,14 @@ If your pairing uses a launcher key, follow these steps to remove that pairing.
 
 ## Flow
 
-![On-demand list flow. The saved SSH login starts the terminal on the Approval Mac. After both host checks, the open Herdr connection carries lists and metadata. The 1Password app approves locally.](./docs/on-demand-approval-flow.svg)
+![On-demand list flow. One outbound SSH connection starts a Pi-managed terminal and forwards a local socket to the Approval Mac. The terminal checks the Mac identity and requests 1Password approval.](./docs/on-demand-approval-flow.svg)
 
 | Connection | Direction | Purpose |
 | --- | --- | --- |
-| Saved SSH login | Pi host to Approval Mac | Start the approval terminal under the desktop account. The terminal checks the selected Mac’s hardware identifier. |
-| Open Herdr SSH connection | Approval Mac to Pi host | Check the Pi host proof and add a reverse socket forward. Pi sends lists and receives metadata through that forward. |
+| Dedicated SSH connection | Pi host to Approval Mac | Start the terminal under the desktop account and carry the local Unix socket forward. |
+| Local socket forward | Pi host to private socket on Approval Mac | Send lists and return metadata over the same SSH connection. |
 
-The approval terminal stops when Pi exits or after 10 minutes without a request. It removes its forward and leaves the Herdr connection open.
+The terminal checks the selected Mac’s hardware identifier. The terminal and connection stop when Pi exits or after 10 minutes without a request. Herdr supplies saved profiles.
 
 1Password authorizes each account in the approval terminal separately. Authorization expires after 10 minutes of inactivity. It also expires 12 hours after the initial approval. Lock 1Password to revoke its approvals. [1Password approval rules](https://1password.dev/cli/app-integration-security/)
 
@@ -152,7 +151,6 @@ Edit the file on the Pi host. The next request uses the new values. A config iss
 | `private 0700 directory` | Create the custom socket directory if it is missing. It must belong to your user and have mode `0700`. |
 | `without extra access grants` | On macOS, check access grants on the socket directory and its parents. |
 | `Set targets.<id>.socket` | The default path is too long or contains an unsupported character. Set a short path in [Config](#config). |
-| `No active Herdr SSH tunnel` | From the Approval Mac, open the Pi host in Herdr. Request the list again. |
 | `Secure Shell setup failed` | Check the SSH alias, host trust, and the permissions on the socket and its parent directory. |
 | `Cannot find a trusted SSH route` | Run `/1password pair <pi-host-alias>` with the alias you use on the Approval Mac. |
 | `Cannot verify the Pi host` | Check the alias you use on the Approval Mac. Run `/1password pair` again on the Pi host. |

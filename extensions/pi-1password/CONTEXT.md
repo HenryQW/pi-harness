@@ -18,10 +18,11 @@
 - The approval terminal compares its hardware identifier with the selected Mac before it runs a request.
 - Pi can list vault and item metadata or request a granted action by name. An action uses the grant's credential in a fixed HTTPS request and returns status only.
 - The tunnel status returns the terminal busy state and action names without invoking `op`. It does not query 1Password authorization.
-- An authenticated reverse SSH tunnel connects the Pi host to the approval terminal. The account that owns the socket on the Pi host can use the enabled operations.
-- The saved SSH login starts the approval terminal as the Approval Mac's desktop user. It can also run shell commands as that user.
-- The on-demand terminal limits its own operations to metadata lists. It checks the Pi host proof on the open Herdr connection and adds a reverse socket forward on that connection.
-- The on-demand terminal removes its forward when Pi exits or after 10 minutes without a request. The Herdr connection stays open.
+- For automatic lists, Pi opens one dedicated outbound SSH connection to the saved Approval Mac desktop account. A local Unix socket forward connects Pi to a private socket on that Mac.
+- Pi manages the approval pseudo-terminal. The saved SSH login can also run shell commands as the desktop user.
+- The on-demand terminal limits its own operations to metadata lists. Herdr supplies the saved profile. This route needs no reverse SSH login, Herdr master, or manual pairing.
+- The on-demand terminal and its connection stop when Pi exits or after 10 minutes without a request.
+- For foreground approval, an authenticated reverse SSH tunnel connects the Pi host to the approval terminal. The account that owns the socket on the Pi host can use the enabled operations.
 - For foreground approval, the terminal checks SSH aliases and known hosts. The user can supply an alias to bypass detection. The terminal may open a connection if it has no shared connection.
 - An existing launcher key can start only its configured approval terminal. That terminal checks the paired host proof before it accepts requests.
 - When you use action grants, keep the grant file and the Approval Mac's desktop account outside the Pi host's control.

@@ -149,31 +149,52 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput) {
 
 	async function requestRemote(selection: Extract<Selection, { kind: "remote" }>, input: Parameters<typeof forward>[1], signal: AbortSignal | undefined, ctx: ExtensionContext) {
 		const user = await verifyRemote(selection, ctx);
-		if (input.operation !== "action") await launcher.waitForStart(selection.socket);
-		const request = () => forward(selection.socket, input, signal, selection.machine.identity);
+		const { socket, machine } = selection;
+		const request = (path: string) => forward(path, input, signal, machine.identity);
+		if (user && input.operation !== "action") await launcher.waitForStart(socket);
 		try {
-			return await request();
+			return await request(socket);
 		} catch (error) {
 			if (!(error instanceof ApprovalDisconnectedError) || (!user && input.operation === "action")) throw error;
-			signal?.throwIfAborted();
-			if (user) {
-				await launcher.start(await launchRoute(selection, user));
-			} else {
-				const { machine, socket } = selection;
-				const args = ["_ondemand", socket, "--host-proof", await hostProof(socket), "--approval-mac", machine.identity];
-				signal?.throwIfAborted();
-				const command = `PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; export PATH; exec npx --yes --ignore-scripts ${name}@${version} ${args.join(" ")}`;
-				await launcher.startOnDemand(socket, machine.identity, machine.target, command);
+		}
+		signal?.throwIfAborted();
+		let path = socket;
+		if (user) {
+			await launcher.start(await launchRoute(selection, user));
+		} else {
+			// A refused connection or reset can occur while the previous terminal exits after idle expiry.
+			const active = await launcher.onDemandSocket(socket, machine.identity, machine.target);
+			if (active) {
+				try {
+					return await request(active);
+				} catch (error) {
+					if (!(error instanceof ApprovalDisconnectedError) && !(error instanceof Error && "code" in error &&
+						(error.code === "ECONNRESET" || error.code === "EPIPE"))) throw error;
+				}
 			}
 			signal?.throwIfAborted();
-			if (await verifyRemote(selection, ctx) !== user) throw new Error("The approval route changed. Request approval again.");
-			return request();
+			const command = `PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; export PATH; exec npx --yes --ignore-scripts ${name}@${version} _ondemand --approval-mac ${machine.identity}`;
+			path = await launcher.startOnDemand(socket, machine.identity, machine.target, command, active);
+		}
+		signal?.throwIfAborted();
+		if (await verifyRemote(selection, ctx) !== user) throw new Error("The approval route changed. Request approval again.");
+		return request(path);
+	}
+
+	async function tunnelStatus(selection: Extract<Selection, { kind: "remote" }>, signal: AbortSignal | undefined, user: string | null) {
+		const { socket, machine } = selection;
+		try {
+			return await approvalStatus(socket, signal, machine.identity);
+		} catch (error) {
+			if (user || !(error instanceof ApprovalDisconnectedError)) throw error;
+			const active = launcher.onDemandSocket(socket, machine.identity, machine.target);
+			if (!active) throw error;
+			return approvalStatus(await active, signal, machine.identity);
 		}
 	}
 
 	async function remoteStatus(selection: Extract<Selection, { kind: "remote" }>, signal: AbortSignal | undefined, ctx: ExtensionContext) {
-		await verifyRemote(selection, ctx);
-		return approvalStatus(selection.socket, signal, selection.machine.identity);
+		return tunnelStatus(selection, signal, await verifyRemote(selection, ctx));
 	}
 
 	pi.registerCommand("1password", {
@@ -203,12 +224,12 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput) {
 				else process.stderr.write(`${status}\n`);
 			};
 			const showRemoteStatus = async (selection: Extract<Selection, { kind: "remote" }>) => {
-				const { machine, socket } = selection;
+				const { machine } = selection;
 				const approvalMac = `  Approval Mac: ${machine.label}`;
 				let user: string | null = null;
 				try {
 					user = await verifyRemote(selection, ctx);
-					const { busy, actions } = await approvalStatus(socket, undefined, machine.identity);
+					const { busy, actions } = await tunnelStatus(selection, undefined, user);
 					notify("Tunnel connected", [
 						approvalMac,
 						`  Terminal: ${busy ? "Busy" : "Idle"}`,
@@ -219,7 +240,7 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput) {
 					if (error instanceof ApprovalDisconnectedError) {
 						notify("On-demand tunnel idle", [approvalMac, "", user
 							? "A vault list, item list, or named action starts the terminal."
-							: "A vault or item list starts approval through the active SSH tunnel."]);
+							: "A vault or item list starts approval through the saved SSH login."]);
 					} else {
 						notify("Status check failed", [approvalMac, "", error instanceof Error ? error.message : "Cannot check the approval terminal."], "error");
 					}

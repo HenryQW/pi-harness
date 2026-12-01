@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { checkActionRuntime, disableInspectorSignal, loadActions } from "./actions.mjs";
-import { approvalServer, localApproval, probeOutput, runOp, socketPath } from "./bridge.mjs";
+import { approvalServer, checkSocket, localApproval, probeOutput, runOp, socketPath } from "./bridge.mjs";
 import { sshAlias, stopWhenIdle } from "./launcher.mjs";
-import { connectHerdr, detectHost, matchesProof, sharedConnection, ssh, trustedConnection, verifyConnection } from "./ssh.mjs";
+import { detectHost, matchesProof, sharedConnection, ssh, trustedConnection, verifyConnection } from "./ssh.mjs";
 
 const exec = promisify(execFile);
 const proofDigest = /^[a-f0-9]{64}$/;
@@ -30,19 +30,58 @@ async function sharedForward(shared, operation, reverse, host) {
 	if (stderr.trim()) throw new Error(stderr.trim());
 }
 
+/** @param {string | undefined} expectedIdentity */
+async function selectedApproval(expectedIdentity) {
+	if (process.platform !== "darwin" || !process.stdin.isTTY || !process.stderr.isTTY) {
+		throw new Error("Start the approval terminal on a Mac with 1Password desktop integration.");
+	}
+	const approval = await localApproval();
+	if (!approval) throw new Error("Install the native 1Password CLI on the approval Mac.");
+	if (expectedIdentity && approval.identity !== expectedIdentity) {
+		throw new Error("Run this command on the selected Approval Mac.");
+	}
+	return approval;
+}
+
+/** @param {string} identity */
+async function serveOnDemand(identity) {
+	const approval = await selectedApproval(identity);
+	if ((await stat("/dev/console")).uid !== process.getuid?.()) {
+		throw new Error("Use the logged-in desktop account on the selected Approval Mac.");
+	}
+	const dir = await mkdtemp("/tmp/pi-1password-");
+	const socket = join(dir, "op.sock");
+	const server = approvalServer({ identity, execute: (input, signal) => runOp(approval.executable, input, signal) });
+	const stop = () => { server.close(); server.closeAllConnections(); };
+	const signals = /** @type {const} */ (["SIGHUP", "SIGINT", "SIGTERM"]);
+	for (const signal of signals) process.once(signal, stop);
+	const cancelIdle = stopWhenIdle(server, stop);
+	try {
+		server.listen(socket);
+		await once(server, "listening");
+		const closed = once(server, "close");
+		await chmod(socket, 0o600);
+		await checkSocket(await realpath(socket));
+		process.stdout.write(`\npi-1password-ready ${socket}\n`);
+		await closed;
+	} finally {
+		cancelIdle();
+		for (const signal of signals) process.off(signal, stop);
+		stop();
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
 /**
  * @param {string} host
  * @param {string} remoteSocket
  * @param {string | undefined} actionsFile
  * @param {string | undefined} proof
  * @param {boolean} [launched]
- * @param {{user: string, hints: string[]} | "herdr"} [detect]
+ * @param {{user: string, hints: string[]}} [detect]
  * @param {string} [expectedIdentity]
  */
 async function serve(host, remoteSocket, actionsFile, proof, launched = false, detect, expectedIdentity) {
-	if (process.platform !== "darwin" || !process.stdin.isTTY || !process.stderr.isTTY) {
-		throw new Error("Start the approval terminal on a Mac with 1Password desktop integration.");
-	}
 	if (!detect && !sshAlias.test(host)) {
 		throw new Error("Use an OpenSSH host alias or user@hostname.");
 	}
@@ -53,14 +92,7 @@ async function serve(host, remoteSocket, actionsFile, proof, launched = false, d
 		process.execve?.(process.execPath, [process.execPath, disableInspectorSignal, ...process.argv.slice(1)], process.env);
 		throw new Error("Cannot restart the companion with signal-triggered debugging disabled.");
 	}
-	const approval = await localApproval();
-	if (!approval) throw new Error("Install the native 1Password CLI on the approval Mac.");
-	if (launched && detect && (await stat("/dev/console")).uid !== process.getuid?.()) {
-		throw new Error("Use the logged-in desktop account on the selected Approval Mac.");
-	}
-	if (expectedIdentity && approval.identity !== expectedIdentity) {
-		throw new Error("Run this command on the selected Approval Mac.");
-	}
+	const approval = await selectedApproval(expectedIdentity);
 	const actions = actionsFile ? await loadActions(actionsFile, approval.executable) : undefined;
 	const dir = await mkdtemp("/tmp/pi-1password-");
 	const localSocket = join(dir, "op.sock");
@@ -122,10 +154,7 @@ async function serve(host, remoteSocket, actionsFile, proof, launched = false, d
 			proof ? '/bin/cat "$socket.pair" || exit 1' : "printf '%s\\n' pi-1password-ready",
 			"/bin/cat >/dev/null",
 		].join("\n");
-		if (detect === "herdr" && proof) {
-			const route = await connectHerdr(remoteSocket, proof, dir, controller.signal);
-			({ host, control } = route);
-		} else if (detect && detect !== "herdr" && proof) {
+		if (detect && proof) {
 			const route = await detectHost(detect.hints, detect.user, remoteSocket, proof, dir, controller.signal);
 			({ host, control, close: closeConnection } = route);
 		} else if (!launched && proof) {
@@ -206,12 +235,9 @@ async function main(args) {
 		process.stdout.write(`${usage}\n`);
 		return;
 	}
-	if (command === "_ondemand" && first && second === "--host-proof" && rest.length === 3) {
-		const [proof, flag, identity] = rest;
-		if (proofDigest.test(proof) && flag === "--approval-mac" && macIdentity.test(identity)) {
-			await serve("", socketPath(first), undefined, proof, true, "herdr", identity);
-			return;
-		}
+	if (command === "_ondemand" && first === "--approval-mac" && macIdentity.test(second ?? "") && !rest.length) {
+		await serveOnDemand(second);
+		return;
 	}
 	if (command === "pair" && first && second && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(second)) {
 		const [names, flag, proof, ...options] = rest;

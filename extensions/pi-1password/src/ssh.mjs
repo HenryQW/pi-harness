@@ -29,8 +29,8 @@ export async function sharedConnection(host, config, probe = probeOutput) {
 	return active === null ? null : options;
 }
 
-/** @param {string} host @param {typeof probeOutput} probe @param {boolean} [scan] */
-async function herdrConnections(host, probe, scan = false) {
+/** @param {string} host @param {typeof probeOutput} probe */
+async function herdrConnections(host, probe) {
 	const uid = process.getuid?.();
 	if (uid === undefined) return [];
 	const dir = `/tmp/hssh-${uid}`;
@@ -38,35 +38,14 @@ async function herdrConnections(host, probe, scan = false) {
 	if (!info?.isDirectory() || info.uid !== uid || (info.mode & 0o7777) !== 0o700) return [];
 	// Herdr 0.9.5 stores a private master per config and destination. OpenSSH
 	// expands %C from the effective host, port, login and jump host.
-	/** @type {string | undefined} */
-	let suffix;
-	if (!scan) {
-		const config = await probe(ssh, ["-GT", "-S", `${dir}/%C`, "--", host]);
-		suffix = /^controlpath .*\/([a-f0-9]{40})$/m.exec(config ?? "")?.[1];
-		if (!suffix) return [];
-	}
+	const config = await probe(ssh, ["-GT", "-S", `${dir}/%C`, "--", host]);
+	const suffix = /^controlpath .*\/([a-f0-9]{40})$/m.exec(config ?? "")?.[1];
+	if (!suffix) return [];
 	const names = (await readdir(dir, { withFileTypes: true })).filter((entry) => entry.isSocket() &&
-		/^[a-f0-9]{24}-[a-f0-9]{40}$/.test(entry.name) && (!suffix || entry.name.endsWith(`-${suffix}`)));
+		/^[a-f0-9]{24}-[a-f0-9]{40}$/.test(entry.name) && entry.name.endsWith(`-${suffix}`));
 	return Promise.all(names.map(async ({ name }) => ({ host,
 		shared: await sharedConnection(host, `controlpath ${dir}/${name}`, probe),
 	})));
-}
-
-/**
- * @param {string} socket
- * @param {string} proof
- * @param {string} dir
- * @param {AbortSignal} signal
- * @param {typeof probeOutput} [probe]
- * @param {typeof herdrConnections} [herdr]
- */
-export async function connectHerdr(socket, proof, dir, signal, probe = probeOutput, herdr = herdrConnections) {
-	// A mux client needs a destination argument. The socket selects the actual
-	// host, and ProxyCommand prevents a fallback connection if the master exits.
-	const routes = await herdr("localhost", probe, true);
-	const connection = await verifyConnection(routes, socket, proof, dir, signal, probe, async () => null);
-	if (connection) return connection;
-	throw new Error("No active Herdr SSH tunnel reaches the Pi host. Connect to it from Herdr on the Approval Mac.");
 }
 
 /** @param {string} host @param {typeof probeOutput} [probe] */

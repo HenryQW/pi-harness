@@ -1,15 +1,18 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { link, lstat, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { ApprovalDisconnectedError, approvalStatus, checkAccessGrants, checkProtectedAncestors, prepareSocketDirectory, probeOutput } from "./bridge.mjs";
 
 export const sshAlias = /^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
 export const pairingProof = /^[a-zA-Z0-9_-]{32}$/;
 const login = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/;
+const exec = promisify(execFile);
 const idleMs = 10 * 60_000;
 
 /** @param {unknown} value */
@@ -89,7 +92,7 @@ export async function launcherAddress(target, probe = probeOutput) {
 }
 
 export class ApprovalLauncher {
-	/** @type {Map<string, { close: () => void, ready: Promise<void> }>} */
+	/** @type {Map<string, { close: () => void, ready: Promise<string>, path: string }>} */
 	#running = new Map();
 	#closed = false;
 
@@ -102,6 +105,11 @@ export class ApprovalLauncher {
 	/** @param {string} socket */
 	waitForStart(socket) {
 		return this.#running.get(socket)?.ready;
+	}
+
+	/** @param {string} socket @param {string} identity @param {string} target */
+	onDemandSocket(socket, identity, target) {
+		return this.#running.get(JSON.stringify([socket, identity, target]))?.ready;
 	}
 
 	/** @param {{ socket: string, identity: string, host: string, port: string, user: string, key: string, trust?: string[] }} route */
@@ -127,24 +135,31 @@ export class ApprovalLauncher {
 	}
 
 	/** @param {string} socket @param {string} identity @param {string} target @param {string} command */
-	startOnDemand(socket, identity, target, command) {
+	startOnDemand(socket, identity, target, command, stalePath = "") {
 		this.#checkOpen();
-		const previous = this.#running.get(socket);
-		if (previous) return previous.ready;
-		return this.#start(socket, identity, [
-			"-ttax", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
-			"-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-o", "ForkAfterAuthentication=no",
+		const key = JSON.stringify([socket, identity, target]);
+		const previous = this.#running.get(key);
+		if (previous) {
+			if (previous.path !== stalePath) return previous.ready;
+			previous.close();
+		}
+		const dir = mkdtempSync(join(realpathSync("/tmp"), "pi-op-"));
+		const control = join(dir, "ssh");
+		return this.#start(join(dir, "op.sock"), identity, [
+			"-Mttax", "-S", control, "-o", "ControlPersist=no", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+			"-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
+			"-o", "ForkAfterAuthentication=no", "-o", "StreamLocalBindMask=0177", "-o", "StreamLocalBindUnlink=no",
 			"-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
 			"--", target, command,
-		], 45_000);
+		], 45_000, { key, dir, control, target });
 	}
 
 	#checkOpen() {
 		if (this.#closed) throw new Error("The Pi session ended before the approval terminal could start.");
 	}
 
-	/** @param {string} socket @param {string} identity @param {string[]} args @param {number} timeout */
-	#start(socket, identity, args, timeout) {
+	/** @param {string} socket @param {string} identity @param {string[]} args @param {number} timeout @param {{key: string, dir: string, control: string, target: string}} [local] */
+	#start(socket, identity, args, timeout, local) {
 		const child = spawn("/usr/bin/ssh", args, { stdio: ["pipe", "pipe", "ignore"] });
 		let output = "";
 		child.stdout.setEncoding("utf8").on("data", (chunk) => { output = (output + chunk).slice(-4096); });
@@ -152,10 +167,20 @@ export class ApprovalLauncher {
 		const signal = AbortSignal.any([closed.signal, AbortSignal.timeout(timeout)]);
 		const ready = (async () => {
 			try {
-				while (!signal.aborted) {
+				if (local) {
+					// The remote companion announces its private listener after it checks the desktop login and Mac identity.
+					let remote;
+					while (!(remote = /^pi-1password-ready (\/tmp\/pi-1password-[a-zA-Z0-9]{6}\/op\.sock)\r?$/m.exec(output))) {
+						await delay(50, undefined, { signal });
+					}
+					await exec("/usr/bin/ssh", ["-F", "none", "-S", local.control, "-o", "ProxyCommand=/usr/bin/false",
+						"-O", "forward", "-L", `${socket}:${remote[1]}`, "--", local.target], { timeout: 6000, signal });
+				}
+				for (;;) {
+					signal.throwIfAborted();
 					try {
 						await approvalStatus(socket, signal, identity);
-						return;
+						return socket;
 					} catch (error) {
 						// OpenSSH binds the remote socket before the companion starts its listener.
 						const code = error instanceof Error && "code" in error ? error.code : undefined;
@@ -163,22 +188,25 @@ export class ApprovalLauncher {
 						await delay(100, undefined, { signal });
 					}
 				}
-				signal.throwIfAborted();
 			} catch (error) {
 				child.kill();
 				if (!signal.aborted) throw error;
 				const detail = /^pi-1password: ([ -~]+)\r?$/m.exec(output)?.[1];
-				throw new Error(detail ?? "Cannot start the approval terminal. Run /1password pair to get the start command.");
+				throw new Error(detail ?? "Cannot start the approval terminal. Check the saved SSH login and npx on the Approval Mac.");
 			}
 		})();
-		const entry = { close: () => { closed.abort(); child.kill(); }, ready };
-		this.#running.set(socket, entry);
+		const entry = { path: socket, close: () => { closed.abort(); child.kill(); }, ready };
+		const key = local?.key ?? socket;
+		this.#running.set(key, entry);
 		const finished = () => {
 			closed.abort();
-			if (this.#running.get(socket) === entry) this.#running.delete(socket);
+			if (this.#running.get(key) === entry) this.#running.delete(key);
 		};
 		child.once("error", finished);
-		child.once("close", finished);
+		child.once("close", () => {
+			finished();
+			if (local) void rm(local.dir, { recursive: true, force: true }).catch((error) => process.emitWarning(error));
+		});
 		return ready;
 	}
 }

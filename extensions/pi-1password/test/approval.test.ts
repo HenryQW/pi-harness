@@ -16,7 +16,7 @@ import onePassword from "../extensions/1password.ts";
 import { loadActions } from "../src/actions.mjs";
 import { approvalServer, approvalStatus, forward, metadata, opArgs } from "../src/bridge.mjs";
 import { ApprovalLauncher, stopWhenIdle } from "../src/launcher.mjs";
-import { connectHerdr, detectHost } from "../src/ssh.mjs";
+import { detectHost } from "../src/ssh.mjs";
 
 const secret = "fixture-api-key";
 const reference = "op://vault/item/field";
@@ -100,25 +100,7 @@ test("SSH detection verifies candidate routes and prefers a shared connection", 
 	assert.deepEqual(attempts.splice(0), ["mesh-laptop"]);
 	await matchedAddress.close?.();
 	await assert.rejects(detect("0".repeat(64)), /Cannot find a trusted SSH route/);
-	attempts.length = 0;
-	const automatic = (digest: string) => connectHerdr("/private/pi.sock", digest, "/tmp/test", signal,
-		async (_file, args) => {
-			assert.ok(args.includes("ClearAllForwardings=yes") && !args.includes("-R"));
-			assert.ok(args.includes("ProxyCommand=/usr/bin/false"));
-			const socket = args[args.indexOf("-S") + 1];
-			attempts.push(socket);
-			return socket === "/tmp/herdr-right" ? proofText : "wrong proof";
-		},
-		async (host, _probe, scan) => {
-			assert.equal(scan, true);
-			return ["/tmp/herdr-wrong", "/tmp/herdr-right"].map((socket) => ({
-				host, shared: ["-S", socket, "-o", "ProxyCommand=/usr/bin/false"],
-			}));
-		});
-	assert.deepEqual((await automatic(proof)).control, ["-S", "/tmp/herdr-right", "-o", "ProxyCommand=/usr/bin/false"]);
-	assert.deepEqual(attempts.splice(0), ["/tmp/herdr-wrong", "/tmp/herdr-right"]);
-	await assert.rejects(automatic("0".repeat(64)), /No active Herdr SSH tunnel/);
-	assert.deepEqual(attempts, ["/tmp/herdr-wrong", "/tmp/herdr-right"]);
+
 });
 
 test("approval requires an explicit selection and prepares a default socket for an eligible Mac", async (t) => {
@@ -137,8 +119,8 @@ test("approval requires an explicit selection and prepares a default socket for 
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	const launch = t.mock.method(ApprovalLauncher.prototype, "startOnDemand", async () => {
-		throw new Error("No active Herdr SSH tunnel");
+	const launch = t.mock.method(ApprovalLauncher.prototype, "startOnDemand", async (): Promise<string> => {
+		throw new Error("Approval Mac unreachable");
 	});
 	const homeTarget = "ssh://user@personal.example:2222";
 	const profiles = [
@@ -260,18 +242,40 @@ test("approval requires an explicit selection and prepares a default socket for 
 		await assert.rejects(command.handler("home", ctx), /without extra access grants/);
 		await exec("/bin/chmod", ["-N", socketDir]);
 	}
-	await assert.rejects(list, /No active Herdr SSH tunnel/);
+	await assert.rejects(list, /Approval Mac unreachable/);
 	assert.equal(launch.mock.callCount(), 1);
 	assert.deepEqual(launch.mock.calls[0].arguments.slice(0, 3), [socket, identity, homeTarget]);
 	const launchCommand = launch.mock.calls[0].arguments[3];
 	assert.ok(launchCommand);
-	assert.ok(launchCommand.includes(`_ondemand ${socket} `));
-	assert.ok(launchCommand.endsWith(` --host-proof ${digest} --approval-mac ${identity}`));
+	assert.ok(launchCommand.endsWith(` _ondemand --approval-mac ${identity}`));
+	assert.ok(!launchCommand.includes(socket));
 	assert.ok(!launchCommand.includes(token));
 	await assert.rejects(action(), /disconnected/);
 	await command.handler("status", ctx);
 	assert.match(calls.at(-1)!, /^1Password \| On-demand tunnel idle/m);
 	assert.equal(launch.mock.callCount(), 1);
+	const directSocket = join(dir, "direct.sock");
+	const lists = approvalServer({ identity, execute: async () => [{ id: "v", name: "Vault" }] });
+	lists.listen(directSocket);
+	await once(lists, "listening");
+	await chmod(directSocket, 0o600);
+	try {
+		launch.mock.mockImplementationOnce(async () => directSocket);
+		assert.match(JSON.stringify((await list()).content[0]), /Vault/);
+		const cached = t.mock.method(ApprovalLauncher.prototype, "onDemandSocket", () => Promise.resolve(directSocket));
+		await list();
+		await command.handler("status", ctx);
+		assert.match(calls.at(-1)!, /Tunnel connected/);
+		assert.equal(launch.mock.callCount(), 2);
+		const stale = join(dir, "expired.sock");
+		cached.mock.mockImplementationOnce(() => Promise.resolve(stale));
+		launch.mock.mockImplementationOnce(async () => directSocket);
+		await list();
+		assert.equal(launch.mock.calls.at(-1)!.arguments[4], stale);
+		cached.mock.restore();
+	} finally {
+		await new Promise<void>((resolve) => lists.close(() => resolve()));
+	}
 	await mkdir(configDir, { recursive: true });
 	await writeFile(configPath, JSON.stringify({ targets: { home: { launchUser: "desktop" } } }));
 	await command.handler("status", ctx);
@@ -322,7 +326,7 @@ test("approval requires an explicit selection and prepares a default socket for 
 	await command.handler("home", ctx);
 	await command.handler("pair sf-mbp", ctx);
 	assert.ok(calls.at(-1)?.includes(`  ${override} `));
-	await assert.rejects(list, /No active Herdr SSH tunnel/);
+	await assert.rejects(list, /Approval Mac unreachable/);
 	const missingDirectory = join(dir, "missing");
 	await writeFile(configPath, JSON.stringify({ targets: { home: { socket: join(missingDirectory, "approval.sock") } } }));
 	await command.handler("home", ctx);
