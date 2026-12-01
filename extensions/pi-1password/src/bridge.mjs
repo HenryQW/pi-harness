@@ -89,7 +89,7 @@ export async function prepareSocketDirectory(path) {
 }
 
 /** @param {string} path */
-async function checkSocket(path) {
+export async function checkSocket(path) {
 	const directory = dirname(socketPath(path));
 	await checkSocketDirectory(directory);
 	const parents = await checkProtectedAncestors(directory);
