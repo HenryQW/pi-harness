@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough, Writable } from "node:stream";
+import { test, mock } from "node:test";
+import { NativeTerminal } from "../src/native.ts";
+
+const identity = "01234567-89ab-cdef-0123-456789abcdef";
+
+function simulatedSsh(options: { echo?: boolean; status?: number; output?: string; hang?: boolean; huge?: boolean } = {}) {
+	const processes: { args: string[]; input: string[]; killed: boolean }[] = [];
+	const spawn = mock.method(childProcess, "spawn", ((_file: string, args: string[]) => {
+		const state = { args, input: [] as string[], killed: false };
+		processes.push(state);
+		const child = new EventEmitter() as EventEmitter & { stdin: Writable; stdout: PassThrough; stderr: PassThrough; kill: () => boolean };
+		child.stdout = new PassThrough();
+		child.stderr = new PassThrough();
+		child.stdin = new Writable({ write(chunk, _encoding, callback) {
+			const input = chunk.toString();
+			state.input.push(input);
+			callback();
+			if (options.hang) return;
+			const echo = input.match(/PI_ECHO_[a-f\d]+/);
+			if (echo) {
+				if (options.echo) child.stdout.write(input);
+				else child.stdout.write(`${echo[0]}\n`);
+				return;
+			}
+			const ack = input.match(/PI_ACK_[a-f\d]+/);
+			if (ack) { child.stdout.write(`${ack[0]}\n`); return; }
+			const begin = input.match(/PI_BEGIN_[a-f\d]+/);
+			const end = input.match(/PI_END_[a-f\d]+/);
+			if (begin && end) child.stdout.write(`${begin[0]}\n${options.huge ? "x".repeat(1024 * 1024 + 2048) : options.output ?? "result"}\n${end[0]}:${options.status ?? 0}\n`);
+		} });
+		child.kill = () => { state.killed = true; queueMicrotask(() => child.emit("close")); return true; };
+		queueMicrotask(() => {
+			const ready = args.at(-1)?.match(/PI_READY_[a-f\d]+/)?.[0];
+			if (ready) child.stdout.write(`${ready}\n`);
+		});
+		return child;
+	}) as unknown as typeof childProcess.spawn);
+	return { processes, spawn };
+}
+
+test("reuses one fresh terminal and verifies the Mac and desktop on every command", async (t) => {
+	const { processes } = simulatedSsh({ output: "line one\nline two" });
+	t.after(() => mock.restoreAll());
+	const terminal = new NativeTerminal();
+	t.after(() => terminal.close());
+	assert.equal(await terminal.run("mac", identity, "printf first"), "line one\nline two");
+	assert.equal(await terminal.run("mac", identity, "printf second"), "line one\nline two");
+	assert.equal(processes.length, 1);
+	const { args, input } = processes[0];
+	for (const option of ["StrictHostKeyChecking=yes", "ClearAllForwardings=yes", "ControlPath=none", "BatchMode=yes"]) assert.ok(args.includes(option));
+	assert.ok(args.includes("-ttax"));
+	assert.match(args.at(-1)!, /stty -echo -onlcr/);
+	const commands = input.filter((line) => line.includes("PI_BEGIN_"));
+	assert.equal(commands.length, 2);
+	for (const command of commands) {
+		assert.match(command, /\/dev\/console/);
+		assert.match(command, /IOPlatformUUID/);
+		assert.match(command, new RegExp(identity));
+		assert.doesNotMatch(command, /printf (first|second)/);
+	}
+	await terminal.run("other", identity, "printf third");
+	assert.equal(processes.length, 2);
+	assert.equal(processes[0].killed, true);
+});
+
+test("rejects concurrent work and closes on cancellation", async (t) => {
+	const { processes } = simulatedSsh({ hang: true });
+	t.after(() => mock.restoreAll());
+	const terminal = new NativeTerminal();
+	const controller = new AbortController();
+	const pending = terminal.run("mac", identity, "secret", controller.signal);
+	assert.equal(terminal.busy, true);
+	await assert.rejects(terminal.run("mac", identity, "other"), /busy/);
+	controller.abort(new Error("secret"));
+	await assert.rejects(pending, (error: Error) => error.message === "The approval request was cancelled.");
+	assert.equal(terminal.busy, false);
+	assert.equal(processes[0].killed, true);
+});
+
+test("sanitizes failure and closes on bad status or oversized output", async (t) => {
+	for (const options of [{ status: 1, output: "secret" }, { huge: true }]) {
+		const { processes } = simulatedSsh(options);
+		const terminal = new NativeTerminal();
+		await assert.rejects(terminal.run("mac", identity, "secret"), (error: Error) => !error.message.includes("secret"));
+		assert.equal(processes[0].killed, true);
+		mock.restoreAll();
+	}
+	t.after(() => mock.restoreAll());
+});
+
+test("an echoed echo-check never submits the command", async (t) => {
+	const { processes } = simulatedSsh({ echo: true });
+	t.after(() => mock.restoreAll());
+	const terminal = new NativeTerminal();
+	const controller = new AbortController();
+	const pending = terminal.run("mac", identity, "secret", controller.signal);
+	await new Promise((resolve) => setImmediate(resolve));
+	controller.abort();
+	await assert.rejects(pending, /cancelled/);
+	assert.equal(processes[0].input.length, 1);
+	assert.doesNotMatch(processes[0].input[0], /secret/);
+});
+
+test("rejects invalid routes before opening SSH", async (t) => {
+	const { processes } = simulatedSsh();
+	t.after(() => mock.restoreAll());
+	const terminal = new NativeTerminal();
+	await assert.rejects(terminal.run("-oProxyCommand=bad", identity, "true"), /Invalid approval route/);
+	await assert.rejects(terminal.run("mac", "invalid", "true"), /Invalid approval route/);
+	assert.equal(processes.length, 0);
+});
+
+test("closes an idle terminal after ten minutes", async (t) => {
+	const { processes } = simulatedSsh();
+	t.after(() => { mock.timers.reset(); mock.restoreAll(); });
+	mock.timers.enable({ apis: ["setTimeout"] });
+	const terminal = new NativeTerminal();
+	await terminal.run("mac", identity, "true");
+	mock.timers.tick(599_999);
+	assert.equal(processes[0].killed, false);
+	mock.timers.tick(1);
+	assert.equal(processes[0].killed, true);
+});
+
+test("runs through a local macOS pseudo-terminal and rejects the wrong Mac", { skip: process.platform !== "darwin" }, async (t) => {
+	const realSpawn = childProcess.spawn;
+	const hardware = childProcess.execFileSync("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], { encoding: "utf8" })
+		.match(/"IOPlatformUUID"\s*=\s*"([a-f\d-]+)"/i)?.[1];
+	const consoleUid = childProcess.execFileSync("/usr/bin/stat", ["-f", "%u", "/dev/console"], { encoding: "utf8" }).trim();
+	if (!hardware || consoleUid !== String(process.getuid?.()) || consoleUid === "0") return t.skip("No matching desktop login.");
+	const pty = `import os,pty,select,sys\npid,fd=pty.fork()\nif pid == 0: os.execl('/bin/sh','sh','-c',sys.argv[1])\nwhile True:\n r,_,_=select.select([0,fd],[],[])\n for source in r:\n  try: data=os.read(source,65536)\n  except OSError: sys.exit(0)\n  if not data: sys.exit(0)\n  os.write(fd if source == 0 else 1,data)`;
+	mock.method(childProcess, "spawn", ((_file: string, args: string[]) =>
+		realSpawn("python3", ["-c", pty, args.at(-1)!], { stdio: "pipe" })) as unknown as typeof childProcess.spawn);
+	t.after(() => mock.restoreAll());
+	const terminal = new NativeTerminal();
+	t.after(() => terminal.close());
+	assert.equal(await terminal.run("local", hardware, "printf 'hello\\nworld'"), "hello\nworld");
+	assert.equal(await terminal.run("local", hardware, "printf again"), "again");
+	assert.equal(await terminal.run("local", hardware, `# ${"x".repeat(12000)}\nprintf large`), "large");
+	await assert.rejects(terminal.run("local", identity, "printf secret"), (error: Error) => !error.message.includes("secret"));
+});
+
+test("times out stalled work and closes the terminal", async (t) => {
+	const { processes } = simulatedSsh({ hang: true });
+	t.after(() => { mock.timers.reset(); mock.restoreAll(); });
+	mock.timers.enable({ apis: ["setTimeout"] });
+	const terminal = new NativeTerminal();
+	const pending = terminal.run("mac", identity, "true");
+	await new Promise((resolve) => setImmediate(resolve));
+	mock.timers.tick(65_000);
+	await assert.rejects(pending, /timed out/);
+	assert.equal(processes[0].killed, true);
+});
