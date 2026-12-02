@@ -45,7 +45,7 @@ export type TaskModelsConfig = {
 
 export type AvailableModel = ReturnType<ExtensionContext["modelRegistry"]["getAvailable"]>[number];
 
-type TaskModelContext = Pick<ExtensionContext, "model" | "scopedModels"> & {
+type TaskModelContext = Pick<ExtensionContext, "scopedModels"> & {
 	modelRegistry: Pick<ExtensionContext["modelRegistry"], "getAvailable">;
 };
 
@@ -54,15 +54,10 @@ export type ResolvedTaskRoute = {
 	thinkingLevel: ThinkingLevel;
 };
 
-const CODEX_ALIAS = /^openai-codex-(?:[2-9]|[1-9]\d+)$/;
 const MODEL_TASK_REQUEST_EVENT = "@henryqw/pi-task-models:model-task-request";
 const MODEL_TASK_RESPONSE_EVENT = "@henryqw/pi-task-models:model-task-response";
 const registeredModelTasks = new WeakMap<object, Map<string, ModelTask>>();
 let modelTaskRequestNumber = 0;
-
-function isCodexProvider(provider: string): boolean {
-	return provider === "openai-codex" || CODEX_ALIAS.test(provider);
-}
 
 function isProfileName(value: unknown): value is ProfileName {
 	return typeof value === "string" && (PROFILE_NAMES as readonly string[]).includes(value);
@@ -226,58 +221,29 @@ export function registerTaskModelsConfigReporting(
 export function canonicalModelReference(model: { provider: string; id: string } | string): string {
 	const reference = typeof model === "string" ? model : `${model.provider}/${model.id}`;
 	if (!isModelReference(reference)) throw new Error("Model reference must be provider/model without whitespace.");
-	const separator = reference.indexOf("/");
-	const provider = reference.slice(0, separator);
-	const id = reference.slice(separator + 1);
-	return `${isCodexProvider(provider) ? "openai-codex" : provider}/${id}`;
+	return reference;
 }
 
 export function modelReference(model: { provider: string; id: string }): string {
 	return `${model.provider}/${model.id}`;
 }
 
-export function dedupeAvailableModels(models: readonly AvailableModel[], preferredProvider?: string): AvailableModel[] {
-	const deduped: AvailableModel[] = [];
-	const indexes = new Map<string, number>();
-	for (const model of models) {
-		const key = canonicalModelReference(model);
-		const index = indexes.get(key);
-		if (index === undefined) {
-			indexes.set(key, deduped.length);
-			deduped.push(model);
-			continue;
-		}
-		const current = deduped[index];
-		if (shouldPreferModel(model, current, preferredProvider)) deduped[index] = model;
-	}
-	return deduped;
-}
-
-function shouldPreferModel(candidate: AvailableModel, current: AvailableModel, preferredProvider?: string): boolean {
-	if (preferredProvider && candidate.provider === preferredProvider && current.provider !== preferredProvider) return true;
-	if (preferredProvider && current.provider === preferredProvider && candidate.provider !== preferredProvider) return false;
-	const candidateAlias = CODEX_ALIAS.test(candidate.provider);
-	const currentAlias = CODEX_ALIAS.test(current.provider);
-	return candidateAlias && !currentAlias;
+export function dedupeAvailableModels(models: readonly AvailableModel[]): AvailableModel[] {
+	const seen = new Set<string>();
+	return models.filter((model) => {
+		const reference = canonicalModelReference(model);
+		if (seen.has(reference)) return false;
+		seen.add(reference);
+		return true;
+	});
 }
 
 export function resolveAvailableModel(
 	models: readonly AvailableModel[],
 	reference: string,
-	preferredProvider?: string,
 ): AvailableModel | undefined {
-	const canonical = canonicalModelReference(reference);
-	const separator = canonical.indexOf("/");
-	const provider = canonical.slice(0, separator);
-	const id = canonical.slice(separator + 1);
-	if (provider !== "openai-codex") {
-		return models.find((model) => canonicalModelReference(model) === canonical);
-	}
-	return (preferredProvider && isCodexProvider(preferredProvider)
-		? models.find((model) => model.provider === preferredProvider && model.id === id)
-		: undefined)
-		?? models.find((model) => CODEX_ALIAS.test(model.provider) && model.id === id)
-		?? models.find((model) => model.provider === "openai-codex" && model.id === id);
+	const exact = canonicalModelReference(reference);
+	return models.find((model) => canonicalModelReference(model) === exact);
 }
 
 export function availableTaskModels(ctx: TaskModelContext): AvailableModel[] {
@@ -285,7 +251,6 @@ export function availableTaskModels(ctx: TaskModelContext): AvailableModel[] {
 	return dedupeAvailableModels(
 		(scopedModels.length ? scopedModels.map(({ model }) => model) : ctx.modelRegistry.getAvailable())
 			.filter((model) => model.input.includes("text")),
-		ctx.model?.provider,
 	);
 }
 
@@ -302,7 +267,7 @@ export function resolveTaskModelRoute(
 	route: TaskModelRoute,
 	thinking?: ThinkingLevel,
 ): ResolvedTaskRoute | undefined {
-	const model = resolveAvailableModel(availableTaskModels(ctx), route.model, ctx.model?.provider);
+	const model = resolveAvailableModel(availableTaskModels(ctx), route.model);
 	if (!model) return undefined;
 	const levels = taskThinkingLevels(ctx, model);
 	// An explicit requested level wins over the profile level; a model
@@ -527,8 +492,7 @@ async function selectTaskModels(ctx: ExtensionContext, options: string[]): Promi
 function taskRouteScopeIssue(ctx: ExtensionContext, route: TaskModelRoute): string | undefined {
 	if (resolveTaskModelRoute(ctx, route)) return;
 
-	const preferredProvider = ctx.model?.provider;
-	const scopedModel = resolveAvailableModel(availableTaskModels(ctx), route.model, preferredProvider);
+	const scopedModel = resolveAvailableModel(availableTaskModels(ctx), route.model);
 	if (scopedModel) {
 		const levels = taskThinkingLevels(ctx, scopedModel);
 		return levels.length
@@ -538,12 +502,12 @@ function taskRouteScopeIssue(ctx: ExtensionContext, route: TaskModelRoute): stri
 
 	if (ctx.scopedModels.length) {
 		const unscopedModels = availableTaskModels({ ...ctx, scopedModels: [] });
-		if (resolveAvailableModel(unscopedModels, route.model, preferredProvider)) {
+		if (resolveAvailableModel(unscopedModels, route.model)) {
 			return "Outside the current session scope.";
 		}
 	}
 
-	const catalogModel = resolveAvailableModel(ctx.modelRegistry.getAll(), route.model, preferredProvider);
+	const catalogModel = resolveAvailableModel(ctx.modelRegistry.getAll(), route.model);
 	if (!catalogModel) return "Model is absent from Pi's catalog.";
 	if (!catalogModel.input.includes("text")) return "Model does not accept text input.";
 	return "Model is in Pi's catalog but is unavailable.";

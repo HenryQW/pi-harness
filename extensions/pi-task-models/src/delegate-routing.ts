@@ -38,7 +38,7 @@ export function registerBiliModels(pi: ExtensionAPI, agentDir: string, reportCon
 			}
 			reportConfig(ctx);
 			// A child process has its own model scope; the parent's scopedModels must not restrict it.
-			const childContext = { model: ctx.model, scopedModels: [], modelRegistry: ctx.modelRegistry };
+			const childContext = { scopedModels: [], modelRegistry: ctx.modelRegistry };
 			const route = resolveConfiguredTaskRoute(childContext, task, agentDir, thinking as ThinkingLevel | undefined, (profile, fallback) => {
 				const message = `Delegate ${input.agent}: profile ${profile} uses fallback ${modelReference(fallback.model)} (${fallback.thinkingLevel}).`;
 				if (ctx.hasUI) ctx.ui.notify(message, "warning");

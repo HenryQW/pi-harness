@@ -134,6 +134,10 @@ export default defineConfig({
   },
   redirects: [
     {
+      from: "/extensions/pi-multi-codex",
+      to: "https://github.com/HenryQW/pi-harness/blob/main/deprecated/pi-multi-codex/README.md",
+    },
+    {
       from: "/extensions/pi-herdr-btw",
       to: "/extensions/pi-herdr-tools",
     },

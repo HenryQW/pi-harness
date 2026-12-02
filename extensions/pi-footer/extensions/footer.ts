@@ -17,7 +17,6 @@ const THINKING_COLORS = {
 	xhigh: 208,
 	max: 196,
 } as const;
-const QUOTA_STATUS_KEYS = ["pi-multi-codex", "magpie-quota"] as const;
 const AGENT_TIME_ENTRY = "pi-footer:agent-work";
 const SUBAGENT_BACKGROUND_RESULT = "subagent-background-result";
 // Shorter windows are bursts (non-streamed fallbacks, one large chunk) or too coarse to time.
@@ -359,10 +358,10 @@ export default function footerExtension(pi: ExtensionAPI): void {
 					const codegraph = activeCodegraphCalls.size > 0
 						? `${paintFooter(theme, footerColors.codegraphActive, "accent", "●")} CG`
 						: sanitizeStatus(extensionStatuses.get("pi-codegraph") ?? "");
-					const quotaStatus = QUOTA_STATUS_KEYS.map((key) => sanitizeStatus(extensionStatuses.get(key) ?? "")).filter(Boolean).join(" · ");
+					const quotaStatus = sanitizeStatus(extensionStatuses.get("magpie-quota") ?? "");
 					const externalStatuses: string[] = [];
 					for (const [key, value] of [...extensionStatuses].sort(([a], [b]) => a.localeCompare(b))) {
-						if (key === "pi-pr" || key === "pi-codegraph" || key === "magpie-model" || QUOTA_STATUS_KEYS.some((quotaKey) => quotaKey === key)) continue;
+						if (key === "pi-pr" || key === "pi-codegraph" || key === "magpie-model" || key === "magpie-quota") continue;
 						const text = sanitizeStatus(value);
 						if (text) externalStatuses.push(text);
 					}

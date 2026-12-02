@@ -11,6 +11,7 @@ Repository retirement is separate from npm deprecation. Add registry warnings on
 | [`@henryqw/pi-model-thinking`](./pi-model-thinking) | Pi v0.84.3 added native per-model thinking defaults. |
 | [`@henryqw/pi-orchestrator`](./pi-orchestrator) | Retired. Direct delegation uses `npm:billion-context` and `acp_delegate`. Checked worktrees have no replacement. |
 | [`@henryqw/pi-subagent`](./pi-subagent) | Retired. Direct delegation uses `npm:billion-context` and `acp_delegate`. Checked worktrees have no replacement. |
+| [`@henryqw/pi-multi-codex`](./pi-multi-codex) | Retired. Numbered account slots and automatic failover have no replacement. |
 | [`@henryqw/pi-cron`](./pi-cron) | Retired. Scheduled jobs have no replacement. |
 | [`@henryqw/pi-prompt-creator`](./pi-prompt-creator) | It gave too little value. No replacement. |
 | [`@henryqw/pi-herdr-btw`](./pi-herdr-btw) | Merged into [`@henryqw/pi-herdr-tools`](../extensions/pi-herdr-tools/README.md). |

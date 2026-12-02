@@ -7,6 +7,9 @@ import { lock } from "proper-lockfile";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import {
 	availableTaskModels,
+	canonicalModelReference,
+	dedupeAvailableModels,
+	resolveAvailableModel,
 	executeTaskRoutes,
 	loadTaskModelsConfig,
 	registerModelTask,
@@ -575,6 +578,24 @@ test("uses scoped models and pinned thinking for picker and route resolution", (
 	assert.equal(resolveTaskModelRoute(ctx, { model: "provider/excluded", thinkingLevel: "off" }), undefined);
 });
 
+test("keeps provider and model identities exact for selection and resolution", () => {
+	const native = { provider: "openai-codex", id: "family/model", input: ["text"], reasoning: false } as any;
+	const numbered = { ...native, provider: "openai-codex-2" };
+	const duplicate = { ...numbered };
+	const ctx = { scopedModels: [], modelRegistry: { getAvailable: () => [numbered, native, duplicate] } };
+
+	assert.equal(canonicalModelReference(numbered), "openai-codex-2/family/model");
+	assert.equal(canonicalModelReference("openai-codex-2/family/model"), "openai-codex-2/family/model");
+	assert.throws(() => canonicalModelReference("bad reference"), /provider\/model without whitespace/);
+	assert.deepEqual(dedupeAvailableModels([numbered, native, duplicate]), [numbered, native]);
+	assert.deepEqual(availableTaskModels(ctx), [numbered, native]);
+	assert.equal(resolveAvailableModel([numbered, native], "openai-codex/family/model"), native);
+	assert.equal(resolveAvailableModel([native], "openai-codex-2/family/model"), undefined);
+	assert.equal(resolveTaskModelRoute(ctx, { model: "openai-codex/family/model", thinkingLevel: "off" })?.model, native);
+	assert.equal(resolveTaskModelRoute({ ...ctx, modelRegistry: { getAvailable: () => [numbered] } },
+		{ model: "openai-codex/family/model", thinkingLevel: "off" }), undefined);
+});
+
 test("/task-models check reports available, excluded, and unavailable routes without saving", async () => {
 	const dir = tempDir();
 	try {
@@ -584,12 +605,12 @@ test("/task-models check reports available, excluded, and unavailable routes wit
 		const imageOnly = { ...excluded, id: "image-only", input: ["image"] };
 		const contents = JSON.stringify({ profiles: {
 			fast: {
-				primary: { model: "openai-codex/allowed", thinkingLevel: "high" },
+				primary: { model: "openai-codex-2/allowed", thinkingLevel: "high" },
 				fallback: { model: "provider/excluded", thinkingLevel: "off" },
 			},
 			frontier: {
 				primary: { model: "provider/missing", thinkingLevel: "off" },
-				fallback: { model: "openai-codex/allowed", thinkingLevel: "low" },
+				fallback: { model: "openai-codex-2/allowed", thinkingLevel: "low" },
 			},
 			ultra: {
 				primary: { model: "provider/unavailable", thinkingLevel: "off" },
@@ -613,10 +634,10 @@ test("/task-models check reports available, excluded, and unavailable routes wit
 		});
 		assert.deepEqual(notices.join("\n").split("\n"), [
 			"Task model routes in the current session",
-			"fast primary · openai-codex/allowed (high) · Available.",
+			"fast primary · openai-codex-2/allowed (high) · Available.",
 			"fast fallback · provider/excluded (off) · Outside the current session scope.",
 			"frontier primary · provider/missing (off) · Model is absent from Pi's catalog.",
-			"frontier fallback · openai-codex/allowed (low) · Thinking level unavailable. Allowed levels are high.",
+			"frontier fallback · openai-codex-2/allowed (low) · Thinking level unavailable. Allowed levels are high.",
 			"ultra primary · provider/unavailable (off) · Model is in Pi's catalog but is unavailable.",
 			"ultra fallback · provider/image-only (off) · Model does not accept text input.",
 		]);
@@ -1032,12 +1053,14 @@ test("task-models configures primary and fallback atomically in one profile flow
 		const alias = { ...canonical, provider: "openai-codex-2" };
 		const fallback = { provider: "other", id: "fallback", input: ["text"], reasoning: false };
 		const excluded = { provider: "other", id: "excluded", input: ["text"], reasoning: false };
-		let selections = ["fast · not configured", "openai-codex-2/gpt-5", "low", "other/fallback", "off"];
+		let selections = ["fast · not configured", "openai-codex-2/gpt-5", "low", "openai-codex/gpt-5", "low"];
 		const ctx = {
 			ui: {
 				select: async (label: string, options: readonly string[]) => {
 					assert.equal(options.includes("other/excluded"), false);
 					if (label === "Profile fast fallback" && selections.length === 2) {
+						assert.ok(options.includes("openai-codex/gpt-5"));
+						assert.equal(options.includes("openai-codex-2/gpt-5"), false);
 						assert.throws(() => readFileSync(configFile(dir), "utf8"), { code: "ENOENT" });
 					}
 					if (label === "Profile fast fallback" && selections.length === 1) {
@@ -1056,18 +1079,19 @@ test("task-models configures primary and fallback atomically in one profile flow
 			model: alias,
 			scopedModels: [
 				{ model: alias, thinkingLevel: "low" },
+				{ model: canonical, thinkingLevel: "low" },
 				{ model: fallback, thinkingLevel: "off" },
 			],
 		};
 		await handler("", ctx);
 		assert.deepEqual(loadTaskModelsConfig(dir).value.profiles.fast, {
-			primary: { model: "openai-codex/gpt-5", thinkingLevel: "low" },
-			fallback: { model: "other/fallback", thinkingLevel: "off" },
+			primary: { model: "openai-codex-2/gpt-5", thinkingLevel: "low" },
+			fallback: { model: "openai-codex/gpt-5", thinkingLevel: "low" },
 		});
-		assert.match(readFileSync(configFile(dir), "utf8"), /"openai-codex\/gpt-5"/);
+		assert.match(readFileSync(configFile(dir), "utf8"), /"openai-codex-2\/gpt-5"/);
 		assert.deepEqual(selections, []);
 
-		selections = ["fast · openai-codex/gpt-5 (low) → other/fallback (off)", "openai-codex-2/gpt-5", "low", "None"];
+		selections = ["fast · openai-codex-2/gpt-5 (low) → openai-codex/gpt-5 (low)", "openai-codex-2/gpt-5", "low", "None"];
 		const notifications: string[] = [];
 		ctx.ui.notify = (message: string) => { notifications.push(message); };
 		await handler("", ctx);

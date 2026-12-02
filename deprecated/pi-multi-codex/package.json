@@ -33,7 +33,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/HenryQW/pi-harness.git",
-    "directory": "extensions/pi-multi-codex"
+    "directory": "deprecated/pi-multi-codex"
   },
   "bugs": {
     "url": "https://github.com/HenryQW/pi-harness/issues"
@@ -45,7 +45,7 @@
     "extensions": [
       "./extensions"
     ],
-    "image": "https://raw.githubusercontent.com/HenryQW/pi-harness/main/extensions/pi-multi-codex/example.png"
+    "image": "https://raw.githubusercontent.com/HenryQW/pi-harness/main/deprecated/pi-multi-codex/example.png"
   },
   "dependencies": {
     "@henryqw/pi-config-store": "^4.0.0",
