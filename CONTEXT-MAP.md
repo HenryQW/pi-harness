@@ -21,7 +21,6 @@ Each context defines package-specific language and its boundary. Contexts are ad
 | `pi-herdr-tools` | [Pi Herdr Tools](extensions/pi-herdr-tools/CONTEXT.md) | Conversation clones, handoffs, side questions, titles, and worktree completion |
 | `pi-magpie` | [Pi Magpie](extensions/pi-magpie/CONTEXT.md) | Magpie model selection, provider quota, and refresh status |
 | `pi-memory` | [Pi Memory](extensions/pi-memory/CONTEXT.md) | Durable cross-session facts, candidate review, and approved rule promotion |
-| `pi-multi-codex` | [Pi Multi Codex](extensions/pi-multi-codex/CONTEXT.md) | Codex account slots, quota ranking, and failover |
 | `pi-notes` | [Pi Notes](extensions/pi-notes/CONTEXT.md) | User reminders owned by one Git worktree instance |
 | `pi-pr` | [Pi PR](extensions/pi-pr/CONTEXT.md) | Current-branch PR identity, workflow authority, feedback, publication, and confirmed merge |
 | `pi-session-recall` | [Pi Session Recall](extensions/pi-session-recall/CONTEXT.md) | Saved conversation evidence, branch-aware retrieval, and independent mining examples |
@@ -40,7 +39,7 @@ Arrows mean that the first context uses a capability owned by the second, unless
 | `pi-advisor`, `pi-auto-compact`, `pi-herdr-tools`, `pi-memory` → `pi-task-models` | Consumers declare their own Model Tasks and use shared Task Profiles. Pi remains the model authority; see [ADR 017](docs/adr/017-consumer-owned-task-model-routing.md). |
 | `pi-herdr-tools`, `pi-pr` → `pi-herdr` | The shared package supplies Herdr access. Consumers retain conversation and PR workflow ownership; see [ADR 002](docs/adr/002-shared-herdr-cli-client.md). |
 | `pi-memory` → `pi-ask-question` | Memory conflict resolution uses the shared question UI; see [candidate review](extensions/pi-memory/README.md#candidate-review). |
-| `pi-footer` ← `pi-pr`, `pi-multi-codex`, `pi-codegraph` | The footer displays PR, quota, and index status. It also counts completed background workflow entries from a retired subagent install. It does not own those workflows; see [footer display](extensions/pi-footer/README.md#use). |
+| `pi-footer` ← `pi-pr`, `pi-magpie`, `pi-codegraph` | The footer displays PR, quota, and index status. It also counts completed background workflow entries from a retired subagent install. It does not own those workflows; see [footer display](extensions/pi-footer/README.md#use). |
 | `pi-bark`, `pi-memory` ← `pi-herdr-tools` | Bark uses the Pi session name also shown by Herdr, without reading Herdr state. Memory recognizes side-thread children to omit parent-only injection; see their [Bark](extensions/pi-bark/README.md#automatic-status-notifications) and [Memory](extensions/pi-memory/README.md#works-with) guidance. |
 | `pi-goal`, `pi-auto-compact`, `pi-pr` | All three handle Pi's final-settlement boundary. Each keeps earlier boundary entries; Pi Goal yields when another handler already continues. See [Pi Goal flow](extensions/pi-goal/README.md#flow). |
 | `pi-advisor` ← `pi-goal`, `pi-auto-compact`, `pi-pr` | Pi Advisor reviews a Run only after Pi settles it, so boundary continuations by these extensions stay in the reviewed Run. It starts at most one follow-up Run for each user prompt. See [Pi Advisor flow](extensions/pi-advisor/README.md#flow). |
@@ -63,6 +62,7 @@ These glossaries describe archived packages, not active contracts. The archives 
 | `pi-herdr-clone` | [Pi Herdr Clone](deprecated/pi-herdr-clone/CONTEXT.md) | [Pi Herdr Tools](extensions/pi-herdr-tools/CONTEXT.md): clones and worktree completion |
 | `pi-herdr-done` | [Pi Herdr Done](deprecated/pi-herdr-done/CONTEXT.md) | First [Pi Herdr Clone](deprecated/pi-herdr-clone/CONTEXT.md), then [Pi Herdr Tools](extensions/pi-herdr-tools/CONTEXT.md): worktree completion |
 | `pi-herdr-rename` | [Pi Herdr Rename](deprecated/pi-herdr-rename/CONTEXT.md) | [Pi Herdr Tools](extensions/pi-herdr-tools/CONTEXT.md): conversation titles and semantic branches |
+| `pi-multi-codex` | [Pi Multi Codex](deprecated/pi-multi-codex/CONTEXT.md) | No replacement for numbered account slots or automatic failover. See [the retirement decision](docs/adr/023-retire-pi-multi-codex.md). |
 | `pi-cron` | [Pi Cron](deprecated/pi-cron/CONTEXT.md) | None. |
 | `pi-prompt-creator` | [Pi Prompt Creator](deprecated/pi-prompt-creator/CONTEXT.md) | None |
 | `pi-subagent` | [Pi Subagent](deprecated/pi-subagent/CONTEXT.md) | Direct delegation is `npm:billion-context` and `acp_delegate`. Checked worktrees have none. |

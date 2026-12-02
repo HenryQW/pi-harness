@@ -63,7 +63,6 @@ Each package owns its source, tests, and README.
 | `pi-task-models` | `pi-task-models` `presets.json` | `entries` | `fileName: "presets.json"`, `entries: record(record(profile, { key: oneOf(PROFILE_NAMES) }), { key: presetName })`. Replace the custom lock and write with `store.update`. |
 | `pi-memory` | `pi-memory` | fixed fields | `directory` `absolutePath()` with `onInvalid: "disable"`, so an invalid or misspelled `directory` disables memory; char limits `integer({ min: 1, max: 100_000 })`. |
 | `pi-auto-compact` | `pi-auto-compact` | fixed fields | `autoCompactThreshold` `number({ min: 25, lessThan: 100 })`. |
-| `pi-multi-codex` | `pi-multi-codex` | fixed fields | `autoSwitchOn429` `field(boolean(), true)`. An `autoSwitchOn429` issue or a file-level issue keeps 429 switching off; a missing file uses `true`. Keep `usage.json` strict. |
 | `pi-herdr-tools` | `pi-herdr-btw` | fixed fields | `autoSubmit` `boolean()`, `tools` `oneOf(TOOL_MODES)`, `split` `oneOf(["right", "down"])`. `/btw config` keeps `update`; reset uses `save`. |
 | `pi-add-dir` | `pi-add-dir` | fixed fields | `directories` `array(absolutePath(), { unique: (dir) => dir })`. |
 | `pi-pr` | `pi-pr` | fixed fields | `mergeMethod` `oneOf(MERGE_METHODS)`, `codexReview` `boolean()`, numeric limits `integer` with the current bounds. `createPrPolicyStore()` (`extensions/pr-run.ts`) builds the store; `/pr` loads it with `loadSync()`, reports its issues, and no longer throws for bad optional values. |

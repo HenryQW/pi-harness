@@ -19,7 +19,6 @@ Requires Pi 1.5.0 or later in the 1.x series. Update installed consumer packages
 | [`@henryqw/pi-auto-compact`](https://pi.henry.wang/extensions/pi-auto-compact) | Consumer | Compaction defaults to `fast`. |
 | [`@henryqw/pi-herdr-tools`](https://pi.henry.wang/extensions/pi-herdr-tools) | Consumer | Side-thread and rename tasks default to `fast`. |
 | [`@henryqw/pi-memory`](https://pi.henry.wang/extensions/pi-memory) | Consumer | Candidate review, `/remember` preparation, and `/dream` promotion default to `balanced`. |
-| [`@henryqw/pi-multi-codex`](https://pi.henry.wang/extensions/pi-multi-codex) | Improves | Numbered Codex slots become one route. |
 
 ## Use
 
@@ -69,7 +68,7 @@ The shortcut requires an interactive terminal that sends Option/Alt as Meta (Esc
 
 The menu shows effective profiles for active tasks. Disabled consumers' assignments remain stored but hidden.
 
-Menus list your scoped models and pinned thinking levels, or all available text models when no scope is set. Duplicate numbered Codex aliases collapse into one choice; fallback choices exclude the primary.
+Menus list your scoped models and pinned thinking levels, or all available text models when no scope is set. Each choice uses its exact provider and model ID. Fallback choices exclude the primary.
 
 ## Config
 
@@ -89,7 +88,7 @@ Package-owned: `~/.pi/agent/config/pi-task-models/config.json`. Only explicit `/
 | Name | Description | Values | Default |
 | --- | --- | --- | --- |
 | `profiles` | Stores shared routes. | Object keyed by `fast`, `balanced`, `frontier`, `ultra`, or `fav`. | `{}` |
-| `profiles.<profile>.primary.model` | Required primary model. | Canonical `provider/model` without whitespace or NUL. | — |
+| `profiles.<profile>.primary.model` | Required primary model. | Exact `provider/model` without whitespace or NUL. | — |
 | `profiles.<profile>.primary.thinkingLevel` | Required primary thinking level. | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; model support required at resolution. | — |
 | `profiles.<profile>.fallback` | Route to try when the primary is unavailable. | Object requiring `model` and `thinkingLevel`, with primary rules. Forbidden for `fav`. | No fallback. |
 | `tasks` | Explicit profile overrides. | Object mapping `<package>/<task>` IDs to profiles. | `{}` |
@@ -114,10 +113,10 @@ Saving never overwrites a preset file that has problems; a conflict message asks
 | `registerModelTask(pi, task)` | function | Registers a consumer declaration at extension load. |
 | `loadTaskModelsConfig(agentDir?)` | function | Reads and validates config; throws when disabled. |
 | `registerTaskModelsConfigReporting(pi, agentDir?)` | function | Reports problems at session start; returns `report(ctx)` for later problems. |
-| `canonicalModelReference(model)` | function | Validates and canonicalizes `provider/model`, including numbered Codex aliases. |
+| `canonicalModelReference(model)` | function | Validates and returns the exact `provider/model` reference. |
 | `modelReference(model)` | function | Formats `provider/model`. |
-| `dedupeAvailableModels(models, preferredProvider?)` | function | Removes duplicate canonical references, with optional provider preference. |
-| `resolveAvailableModel(models, reference, preferredProvider?)` | function | Finds a reference, including numbered Codex aliases. |
+| `dedupeAvailableModels(models)` | function | Removes duplicate exact references. |
+| `resolveAvailableModel(models, reference)` | function | Finds an exact provider and model reference. |
 | `availableTaskModels(ctx)` | function | Lists scoped text models, or registry models when scope is empty. |
 | `taskThinkingLevels(ctx, model)` | function | Lists supported levels, respecting session-pinned thinking. |
 | `resolveTaskModelRoute(ctx, route, thinking?)` | function | Resolves one available route. |

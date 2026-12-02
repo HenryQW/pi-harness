@@ -28,7 +28,6 @@
       "./extensions/pi-task-models/extensions/task-models.ts",
       "./extensions/pi-herdr-tools/extensions/index.ts",
       "./extensions/pi-bark/extensions/bark.ts",
-      "./extensions/pi-multi-codex/extensions",
       "./extensions/pi-memory/extensions/memory.ts",
       "./extensions/pi-magpie/extensions/magpie.ts",
       "./extensions/pi-undo/extensions/undo.ts",

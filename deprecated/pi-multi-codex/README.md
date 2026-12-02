@@ -1,6 +1,8 @@
 # `@henryqw/pi-multi-codex`
 
-This package is deprecated. Do not install it for new use. Existing users can use the reference below for account slots, quota selection, and failover.
+Pi Harness retired this package. Numbered account slots, quota selection, and automatic failover have no replacement. The archive preserves their final reference below.
+
+To remove a separate install, run `pi remove npm:@henryqw/pi-multi-codex`. Add `--local` for a project install. Remove any explicit entry-point path and restart Pi. Select an available provider and model for routes that used a retired account slot.
 
 ![Pi showing Codex account quotas and the active footer slot](./example.png)
 ![Flowchart separating fresh-quota startup ranking from broader HTTP 429 failover](./docs/codex-routing-flow.svg)

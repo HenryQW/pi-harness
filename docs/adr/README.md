@@ -17,6 +17,7 @@ An Architecture Decision Record (ADR) records one current architecture choice. T
 - [013 — pi-auto-compact Architecture](013-pi-auto-compact-architecture.md)
 - [021 — One Herdr Workflow Extension](021-herdr-workflow-consolidation.md)
 - [022 — Retire pi-subagent and pi-cron](022-retire-pi-subagent-and-pi-cron.md)
+- [023. Retire pi-multi-codex](023-retire-pi-multi-codex.md)
 
 ## Process
 

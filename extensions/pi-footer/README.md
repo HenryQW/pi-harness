@@ -26,7 +26,6 @@ All three entry points load by default. Use `pi config` or the package `extensio
 | --- | --- | --- |
 | [`@henryqw/pi-codegraph`](https://pi.henry.wang/extensions/pi-codegraph) | Improves | Shows CodeGraph index status, quiet setup progress, and direct tool activity when loaded. |
 | [`@henryqw/pi-magpie`](https://pi.henry.wang/extensions/pi-magpie) | Improves | Adds Magpie route and quota status. |
-| [`@henryqw/pi-multi-codex`](https://pi.henry.wang/extensions/pi-multi-codex) | Improves | Adds active Codex subscription quota and reset status. |
 | [`@henryqw/pi-pr`](https://pi.henry.wang/extensions/pi-pr) | Improves | Adds current-branch pull-request status. |
 
 ## Use
@@ -44,7 +43,7 @@ Start a Pi TUI session to see the footer. Run `/open` to open the current direct
 
 | Line | Left | Right |
 | --- | --- | --- |
-| First | Repository, branch, Git state, and `pi-pr` pull-request status. Linked-worktree branches omit the generated `worktree/` prefix. | Non-empty `pi-multi-codex` and `pi-magpie` status. |
+| First | Repository, branch, Git state, and `pi-pr` pull-request status. Linked-worktree branches omit the generated `worktree/` prefix. | Magpie quota when available. |
 | Second: usage line | Input and output token totals, latest cache-hit rate, response throughput, estimated cost, and context use. | Active model and thinking level. For Magpie, the served model and account card number replace the selected model when available. |
 | Third | CodeGraph first, then other extension statuses sorted by key, including Ponytail and `pi-rewind`. | Cumulative agent-work time. |
 

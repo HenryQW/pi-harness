@@ -41,11 +41,11 @@ When a published README links local files, include them in the package allowlist
 
 ## Pi peer ranges
 
-The floor is the oldest Pi version the package supports, normally the major's `.0` release (for example `^1.0.0`). Pin Pi `devDependencies` to the floor.
+The floor is the oldest Pi version the package supports. Pin Pi `devDependencies` to that version and test it.
 
-- Keep the floor when unchanged code works with the target. Do not raise a peer dependency's minimum merely to match the development or validation version.
-- Raise the floor only to adopt a Pi feature or required fix. Use the first version that provides it, for example `^1.0.4`. Within one Pi major, this is a minor release of our package. State the new minimum in its README and update Pi `devDependencies` to the new floor.
-- Accept a new Pi major by widening the range when unchanged code supports both, for example `^1.0.0 || ^2.0.0`. Dropping a Pi major is a major release of our package.
+- Raise the minimum when a newer Pi feature, fix, or simpler implementation warrants it. A merged package may adopt the highest minimum of its features.
+- Code and tests only need to support the declared range. Remove compatibility paths for earlier Pi versions.
+- State the new minimum in the package README and update its Pi peer ranges. Raising the minimum within one Pi major is a minor package release. Dropping a Pi major is a major package release. Apply the `0.x` rule above where applicable.
 - Use the same range style across Pi peers in a package. Add a Pi peer only for a directly imported package. Preserve unrelated peers such as `typebox`.
 
 ## Publish
