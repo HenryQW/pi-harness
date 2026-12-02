@@ -7,13 +7,13 @@
 | Pi host | Computer where the Pi session runs. |
 | Approval Mac | Mac where signed native `op` runs under 1Password desktop integration. |
 | Approval terminal | Normal Secure Shell (SSH) pseudo-terminal opened or reused by Pi on the Approval Mac. 1Password owns its authorization lifetime. |
-| Approval target | The local Mac or a saved Herdr machine selected by the user. |
+| Approval target | The macOS Pi host or a saved Herdr machine selected by the user. |
 | Secret reference | An `op://` identifier that native `op` resolves to a secret value. |
 | Action grant | Root-protected Mac-local policy that binds a name to an account, secret reference, and HTTPS destination. |
 
 ## Boundaries
 
-- Select the Approval Mac explicitly. Herdr supplies saved remote profiles.
+- Lists default to the macOS Pi host when signed `op` is available. Select remote Approval Macs explicitly from saved Herdr profiles.
 - Pi opens or reuses a normal SSH pseudo-terminal under the desktop login. The saved SSH login can run commands as that user.
 - Platform commands check the selected Mac's hardware identity, console login, and signed native `op`.
 - Pi can list vault and item metadata or request a previously authorized action by name. An action uses the grant's credential in a fixed HTTPS request and returns status only.

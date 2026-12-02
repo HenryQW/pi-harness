@@ -16,16 +16,16 @@ The **Pi host** runs Pi. The **Approval Mac** shows the 1Password prompt. Save t
 
 ## Use
 
-In Pi, run `/1password` and select the Approval Mac. Ask Pi for a vault or item list. Approve the 1Password prompt on that Mac, using Touch ID if available. Pi opens or reuses a normal SSH pseudo-terminal and runs the signed native `op` command on the Mac.
+Ask Pi for a vault or item list. With no Approval Mac selected, Pi uses the signed `op` command on the macOS Pi host when available. Approve the 1Password prompt on that Mac.
 
-Select the Approval Mac in each Pi process. Select it again when you move to another Mac. For lists on the Pi host itself, run `/1password local` on macOS.
+For remote approval, run `/1password` and select the Approval Mac in each Pi process. Pi opens or reuses a normal SSH pseudo-terminal on that Mac. To switch back to the macOS Pi host, run `/1password local`.
 
 | Surface | Type | Purpose |
 | --- | --- | --- |
 | `/1password [select]` | Pi command | Open the picker for saved Herdr Macs with signed `op`. Include the Pi host when local approval is available. |
 | `/1password <machine>` | Pi command | Select a saved Herdr machine by label or profile ID. Use `/1password local` for the macOS Pi host. |
 | `/1password select <machine>` | Pi command | Select a saved Herdr machine whose label matches a command word. |
-| `/1password status` | Pi command | Probe the selected Mac's signed `op` and selection. Show if the terminal is busy. |
+| `/1password status` | Pi command | Check the approval route and signed `op`. Show if the remote terminal is busy. |
 | `onepassword_list` | Pi tool | List vaults or items. Set `account` to select an account and `vault` to limit an item list. |
 | `onepassword_actions` | Pi tool | Discover the names of action grants on the selected remote Mac. |
 | `onepassword_action` | Pi tool | Run a previously authorized named action on the selected remote Mac. Return its status. |
@@ -80,9 +80,9 @@ Lock 1Password to end its approvals. Exit Pi to close its SSH terminal.
 
 ## Flow
 
-![On-demand approval flow. Pi opens or reuses an SSH pseudo-terminal on the selected Mac, checks its identity and console login, and runs signed native op.](./docs/on-demand-approval-flow.svg)
+![Remote approval flow. Pi opens or reuses an SSH pseudo-terminal on the selected Mac, checks its identity and console login, and runs signed native op.](./docs/on-demand-approval-flow.svg)
 
-Pi checks the selected Mac's hardware identity and console login before requests. It uses platform commands and signed native `op` on the desktop Mac. The same SSH pseudo-terminal supports metadata lists and previously authorized actions. Pi closes the terminal after 10 minutes without a request or when Pi exits.
+For remote requests, Pi checks the selected Mac's hardware identity and console login. It uses platform commands and signed native `op` on the desktop Mac. The same SSH pseudo-terminal supports metadata lists and previously authorized actions. Pi closes the terminal after 10 minutes without a request or when Pi exits.
 
 1Password authorizes each account in the approval terminal separately. Authorization expires after 10 minutes of inactivity. It also expires 12 hours after the initial approval. Lock 1Password to revoke its approvals. [1Password approval rules](https://1password.dev/cli/app-integration-security/)
 
