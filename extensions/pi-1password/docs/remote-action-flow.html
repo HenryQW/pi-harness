@@ -19,7 +19,7 @@
   <figure>
     <svg width="1280" height="720" viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="remote-action-flow-title remote-action-flow-desc">
       <title id="remote-action-flow-title">Remote 1Password action flow</title>
-      <desc id="remote-action-flow-desc">Pi sends an action name over a private tunnel to the Approval Mac, where 1Password can prompt for Touch ID and the companion sends the credential to the configured service before it returns only the action status to Pi.</desc>
+      <desc id="remote-action-flow-desc">Pi sends an action name over an SSH pseudo-terminal to the Approval Mac. Its protected local grant fixes the credential and destination. Signed native op can prompt for Touch ID, and only action status returns to Pi.</desc>
       <defs>
         <style>
           #remote-action-flow-root .sans, svg .sans { font-family: Geist, system-ui, sans-serif; }
@@ -76,7 +76,7 @@
         <text x="228" y="616">STATUS ONLY</text>
       </g>
       <g class="sans detail" text-anchor="middle">
-        <text x="228" y="272">Private SSH tunnel</text>
+        <text x="228" y="272">SSH pseudo-terminal</text>
         <text x="624" y="352">Touch ID or approval reuse</text>
         <text x="1028" y="516">Credential in header</text>
       </g>
@@ -87,8 +87,8 @@
         <text class="mono detail" x="144" y="160">onepassword_action</text>
 
         <rect class="actor" x="344" y="104" width="240" height="76" rx="6"/>
-        <text class="sans name" x="464" y="136">Companion</text>
-        <text class="mono detail" x="464" y="160">pi-1password serve</text>
+        <text class="sans name" x="464" y="136">Approval Mac</text>
+        <text class="mono detail" x="464" y="160">Protected action grant</text>
 
         <rect class="actor" x="664" y="104" width="240" height="76" rx="6"/>
         <text class="sans name" x="784" y="136">1Password</text>
