@@ -50,9 +50,13 @@ test("selecting a Mac enables all three tools without setup and rejects changed 
 	await assert.rejects(call("onepassword_action", { action: "check-service", url: "unrequested" }), /only an approved/);
 	response = JSON.stringify({ actions: [{ reference: "private" }] });
 	await assert.rejects(call("onepassword_actions", {}), /invalid action names/);
+	response = JSON.stringify({ error: "header" });
+	await assert.rejects(call("onepassword_actions", {}), /Fix actions.json.*header to bearer or x-api-key/);
+	response = JSON.stringify({ error: "private remote output" });
+	await assert.rejects(call("onepassword_actions", {}), { message: "The 1Password operation failed on the selected Mac." });
 	profile.enabled = false;
 	await assert.rejects(call("onepassword_list", { operation: "vaults" }), /route changed/);
-	assert.equal(run.mock.callCount(), 4);
+	assert.equal(run.mock.callCount(), 6);
 });
 
 test("requests cannot select a command, inject flags, or attach unsupported fields", () => {

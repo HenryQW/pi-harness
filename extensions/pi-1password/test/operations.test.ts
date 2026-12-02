@@ -69,24 +69,34 @@ test("discovery requires protected grants and rejects invalid files", async (t) 
 	await f.grants({ zebra: grant, alpha: { ...grant, header: "x-api-key", url: "https://[::1]/my%20service" } });
 	assert.deepEqual(JSON.parse(f.run(actionsScript()).stdout), { actions: ["alpha", "zebra"] });
 	await chmod(f.file("."), 0o777);
-	assert.equal(JSON.parse(f.run(actionsScript()).stdout).error, "The 1Password operation failed.");
+	assert.equal(JSON.parse(f.run(actionsScript()).stdout).error, "access");
 	await chmod(f.file("."), 0o700);
 	await chmod(f.file("actions.json"), 0o666);
-	assert.equal(JSON.parse(f.run(actionsScript()).stdout).error, "The 1Password operation failed.");
+	assert.equal(JSON.parse(f.run(actionsScript()).stdout).error, "access");
 	await chmod(f.file("actions.json"), 0o600);
 	if (process.platform === "darwin") {
 		const acl = spawnSync("/bin/chmod", ["+a", "everyone allow write", f.file("actions.json")]);
 		assert.equal(acl.status, 0);
-		assert.equal(JSON.parse(f.run(actionsScript()).stdout).error, "The 1Password operation failed.");
+		assert.equal(JSON.parse(f.run(actionsScript()).stdout).error, "access");
 		assert.equal(spawnSync("/bin/chmod", ["-N", f.file("actions.json")]).status, 0);
 	}
-	for (const invalid of [null, { a: { ...grant, url: "https://example.com/a/../other" } }, { a: { ...grant, url: "https://example.com@evil.example/" } }, { a: { ...grant, url: "https://127.1/" } }, { a: { ...grant, url: "https://0x7f000001/" } }, { a: { ...grant, header: "cookie" } }]) {
-		await f.grants(invalid);
-		assert.equal(JSON.parse(f.run(actionsScript()).stdout).error, "The 1Password operation failed.");
+	await f.grants(null);
+	assert.deepEqual(JSON.parse(f.run(actionsScript()).stdout), { error: "json" });
+	for (const url of ["https://example.com/a/../other", "https://example.com@evil.example/", "https://127.1/", "https://0x7f000001/"]) {
+		await f.grants({ a: { ...grant, url } });
+		assert.deepEqual(JSON.parse(f.run(actionsScript()).stdout), { error: "url" });
 	}
+	await f.grants({ a: { ...grant, header: "cookie" } });
+	assert.deepEqual(JSON.parse(f.run(actionsScript()).stdout), { error: "header" });
+	await writeFile(f.file("actions.json"), `{ "${secret}`);
+	assert.deepEqual(JSON.parse(f.run(actionsScript()).stdout), { error: "json" });
+	const { header: _header, ...partial } = grant;
+	await f.grants({ verify: { ...partial, hedder: secret } });
+	assert.deepEqual(JSON.parse(f.run(actionsScript("verify")).stdout), { error: "header" });
+	await assert.rejects(readFile(f.file("curl-input")), { code: "ENOENT" });
 	await rm(f.file("actions.json"));
 	await symlink(f.file("secret"), f.file("actions.json"));
-	assert.equal(JSON.parse(f.run(actionsScript()).stdout).error, "The 1Password operation failed.");
+	assert.equal(JSON.parse(f.run(actionsScript()).stdout).error, "access");
 	assert.throws(() => actionsScript("bad;command"));
 });
 

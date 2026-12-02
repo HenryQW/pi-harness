@@ -15,6 +15,8 @@ $SIG{PIPE} = 'IGNORE';
 my $input = decode_json(pack('H*', '__INPUT__'));
 my $json = JSON::PP->new->utf8->canonical;
 my $limit = 1024 * 1024;
+# Only these fixed policy issue codes may cross the Mac boundary on failure.
+my $policy_issue;
 
 sub fail { die "operation failed\n" }
 sub run_capture {
@@ -78,6 +80,7 @@ sub js_string {
     return "$value";
 }
 sub protected_file {
+    $policy_issue = 'access';
     my @paths = ('/', '/Library', '/Library/Application Support', '/Library/Application Support/pi-1password', '/Library/Application Support/pi-1password/actions.json');
     for my $i (0 .. $#paths) {
         my @s = lstat($paths[$i]);
@@ -99,6 +102,7 @@ sub protected_file {
         fail() if length($data) > $limit;
     }
     close($fh) or fail();
+    $policy_issue = 'json';
     my $grants = decode_json($data);
     fail() unless ref($grants) eq 'HASH';
     return $grants;
@@ -109,10 +113,19 @@ sub text_value {
 }
 sub valid_grant {
     my ($g) = @_;
-    return 0 unless ref($g) eq 'HASH' && keys(%$g) == 4;
-    return 0 unless text_value($g->{account}) && text_value($g->{reference}) && text_value($g->{url});
+    $policy_issue = 'fields';
+    return 0 unless ref($g) eq 'HASH';
+    for my $key (qw(account reference header url)) {
+        $policy_issue = $key;
+        return 0 unless text_value($g->{$key});
+    }
+    $policy_issue = 'fields';
+    return 0 unless keys(%$g) == 4;
+    $policy_issue = 'reference';
     return 0 unless $g->{reference} =~ m{\Aop://[^/?#]+/[^/?#]+/(?:[^/?#]+/)?[^/?#]+\z};
-    return 0 unless defined($g->{header}) && !ref($g->{header}) && ($g->{header} eq 'bearer' || $g->{header} eq 'x-api-key');
+    $policy_issue = 'header';
+    return 0 unless $g->{header} eq 'bearer' || $g->{header} eq 'x-api-key';
+    $policy_issue = 'url';
     return 0 unless $g->{url} =~ m{\Ahttps://(\[[A-Fa-f0-9:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)(?::([0-9]{1,5}))?([/?](?:[A-Za-z0-9._~!\$&'()*+,;=:@/?-]|%[A-Fa-f0-9]{2})*)?\z};
     my ($host, $port, $suffix) = ($1, $2, $3 // '');
     return 0 if defined($port) && (!$port || $port > 65535);
@@ -185,9 +198,11 @@ my $result = eval {
         my $grants = protected_file();
         $grants = {} unless defined($grants);
         fail() unless ref($grants) eq 'HASH';
-        for my $name (keys %$grants) {
+        for my $name (sort keys %$grants) {
+            $policy_issue = 'name';
             fail() unless $name =~ /\A[a-z][a-z0-9-]{0,63}\z/ && valid_grant($grants->{$name});
         }
+        undef $policy_issue;
         if (!defined($input->{action})) { +{ actions => [sort keys %$grants] } }
         else {
             fail() unless exists $grants->{$input->{action}};
@@ -196,7 +211,7 @@ my $result = eval {
         }
     }
 };
-if ($@) { print $json->encode({ error => 'The 1Password operation failed.' }), "\n"; exit 0 }
+if ($@) { print $json->encode({ error => $policy_issue // 'The 1Password operation failed.' }), "\n"; exit 0 }
 print $json->encode($result), "\n";
 `;
 

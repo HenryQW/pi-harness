@@ -95,7 +95,7 @@ Pi checks the selected Mac's hardware identity and console login before requests
 | Approval did not complete | Check the 1Password prompt and desktop integration on the selected Mac. Use Touch ID when the prompt offers it. |
 | Approval Mac busy | Wait for the current request to finish. |
 | No action names | Ask the Mac administrator to check the protected grant file and its read access. Lists do not need that file. |
-| Action discovery failed | Ask the Mac administrator to check every grant and the file's ownership, permissions, and access control lists. |
+| Action discovery failed | Ask the Mac administrator to fix the reported file access, JSON format, or grant field in `actions.json`. |
 | Approved action failed | Check the account, field reference, and destination in the protected Mac-local grant. Check that the service returns a 2xx response. |
 
 Run other `op` commands directly on the Mac with desktop integration. If Pi already loads a skill named `op`, keep one copy active to avoid a name conflict.

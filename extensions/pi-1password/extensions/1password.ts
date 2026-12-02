@@ -8,6 +8,17 @@ import { actionsScript, listScript } from "../src/operations.ts";
 const profileId = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const remoteProbe = `/bin/sh -c '${[desktopCheck, probeScript].join("\n").replaceAll("'", "'\\''")}'`;
 
+const grantIssues = new Map<string, string>([
+	["access", "Check file size, read access, ownership, and permissions on the file and its parent directories."],
+	["json", "Use a valid JSON object with one entry per action."],
+	["name", "Use a valid action name for each entry."],
+	["fields", "Each entry must contain exactly account, reference, header, and url."],
+	["account", "Set account to a nonempty account name."],
+	["reference", "Set reference to an exact 1Password field reference."],
+	["header", "Set header to bearer or x-api-key."],
+	["url", "Set url to a valid HTTPS destination."],
+]);
+
 type Machine = { id: string; label: string; target: string; enabled: boolean };
 type ApprovalMachine = Machine & { identity: string };
 type Selection = { kind: "local"; executable: string } | { kind: "remote"; machine: ApprovalMachine };
@@ -77,7 +88,11 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput, termi
 		} catch {
 			throw new Error("The approval Mac returned an invalid response.");
 		}
-		if (response?.error) throw new Error("The 1Password operation failed on the selected Mac.");
+		if (response?.error) {
+			const issue = field !== "result" && grantIssues.get(response.error);
+			if (issue) throw new Error(`Fix actions.json on the selected Mac. ${issue}`);
+			throw new Error("The 1Password operation failed on the selected Mac.");
+		}
 		if (!response || !Object.hasOwn(response, field) || Object.keys(response).length !== 1) {
 			throw new Error("The approval Mac returned an invalid response.");
 		}
