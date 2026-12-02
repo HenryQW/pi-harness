@@ -31,6 +31,7 @@ EXTENSIONS='
 @henryqw/pi-pr
 @henryqw/pi-rtk-test
 @henryqw/pi-session-recall
+@henryqw/pi-skill-mentions
 @henryqw/pi-task-models
 @henryqw/pi-undo
 '
