@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import onePassword from "../extensions/1password.ts";
@@ -7,7 +10,15 @@ import { NativeTerminal } from "../src/native.ts";
 
 const identity = "01234567-89ab-cdef-0123-456789abcdef";
 
-test("selecting a Mac enables all three tools without setup and rejects changed routes", async (t) => {
+test("lists locally by default and honors explicit remote selection", async (t) => {
+	const platform = process.platform;
+	Object.defineProperty(process, "platform", { value: "darwin" });
+	t.after(() => { Object.defineProperty(process, "platform", { value: platform }); });
+	const directory = await mkdtemp(join(tmpdir(), "pi-1password-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const executable = join(directory, "op");
+	await writeFile(executable, `#!/bin/sh\nprintf '%s\\n' '[{"id":"local-v1","name":"Local Vault"}]'\n`, { mode: 0o700 });
+	let localAvailable = false;
 	const profile = { id: "home", label: "Personal Mac", target: "ssh://user@mac:2222", enabled: true };
 	const terminal = new NativeTerminal();
 	let response = "";
@@ -23,18 +34,30 @@ test("selecting a Mac enables all three tools without setup and rejects changed 
 		registerCommand(_name: string, definition: typeof command) { command = definition; },
 		registerTool(definition: Parameters<ExtensionAPI["registerTool"]>[0]) { tools.set(definition.name, definition); },
 	} as unknown as ExtensionAPI, async (file, args) => {
+		if (file === "/bin/sh" && localAvailable) return `${identity}\n${executable}\n2.42.0\n`;
 		if (file === "herdr") return JSON.stringify([profile]);
 		if (file === "/usr/bin/ssh" && args.at(-2) === profile.target) return `${identity}\n/opt/homebrew/bin/op\n2.42.0\n`;
 		return null;
 	}, terminal);
 	const notices: string[] = [];
 	const ctx = { hasUI: true, ui: {
-		select: async (_title: string, choices: string[]) => choices[0],
+		select: async (title: string, choices: string[]) => {
+			assert.match(title, /current: local/);
+			return choices.find(choice => choice === `${profile.label} (${profile.id})`);
+		},
 		notify: (message: string) => notices.push(message),
 	} } as unknown as ExtensionCommandContext & ExtensionToolContext;
 	const call = (tool: string, input: Record<string, unknown>) => tools.get(tool)!.execute("test", input, undefined, undefined, ctx);
 	for (const { parameters } of tools.values()) assert.ok("type" in parameters && parameters.type === "object");
 	await assert.rejects(call("onepassword_list", { operation: "vaults" }), /Select an approval Mac/);
+	localAvailable = true;
+	const localList = await call("onepassword_list", { operation: "vaults" });
+	assert.deepEqual(localList.content, [{ type: "text", text: JSON.stringify({
+		piHost: hostname(), approvalMac: "local", rows: [{ id: "local-v1", name: "Local Vault" }],
+	}) }]);
+	await command.handler("status", ctx);
+	assert.match(notices.at(-1)!, /Local approval \(default\)/);
+	await assert.rejects(call("onepassword_actions", {}), /Select a remote approval Mac/);
 	assert.deepEqual(await command.getArgumentCompletions!("pair"), []);
 	await command.handler("", ctx);
 	assert.match(notices.at(-1)!, /Approval Mac selected/);

@@ -9,8 +9,9 @@ description: Use 1Password through pi-1password, or use native op to select acco
 
 ## Select the Approval Mac
 
-- Ask the user to run `/1password` and select the Mac in front of them. The picker checks the saved Herdr machines for `op`.
-- Use `/1password <machine>` to select by Herdr label or profile ID. Use `/1password local` only when the user wants to approve on the Pi host.
+- With no Approval Mac selected, lists use signed `op` on the macOS Pi host when available. Use `/1password local` to switch back to that Mac.
+- For remote approval, ask the user to run `/1password` and select the Mac in front of them. The picker checks saved Herdr machines for `op`.
+- Use `/1password <machine>` to select by Herdr label or profile ID.
 - A remote list or previously authorized action opens or reuses a normal Secure Shell (SSH) pseudo-terminal on the selected Mac. Pi runs signed native `op` under the saved desktop login.
 - Platform commands check the selected Mac's hardware identity and console login. The saved SSH login can run commands as that desktop user.
 - Use `/1password status` to probe the selection and signed CLI without requesting account approval. If it reports busy, wait for the current request to finish. Discover grant names separately with `onepassword_actions`.

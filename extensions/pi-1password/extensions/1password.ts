@@ -125,20 +125,20 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput, termi
 			};
 			if (command === "status") {
 				const selection = selected;
-				if (!selection) {
-					notify("No approval Mac selected", ["", "Select one with /1password."]);
-				} else if (selection.kind === "local") {
-					const local = await localApproval(probe);
-					if (local?.executable === selection.executable) {
-						notify("Local approval", ["  Signed op: Available", "  1Password approval: Unknown"]);
-					} else {
-						notify("Local approval check failed", ["", "Run /1password local again to verify the signed op command."], "error");
-					}
-				} else {
+				if (selection?.kind === "remote") {
 					await verifyProfile(selection);
 					const [current] = await eligibleMachines(probe, [selection.machine]);
 					if (current?.identity !== selection.machine.identity) throw new Error("The selected Mac is unavailable or changed. Select it again with /1password.");
 					notify("Remote approval", [`  Approval Mac: ${current.label}`, `  Terminal: ${terminal.busy ? "Busy" : "Idle"}`, "  1Password approval: Unknown"]);
+				} else {
+					const local = await localApproval(probe);
+					if (local && (!selection || local.executable === selection.executable)) {
+						notify(selection ? "Local approval" : "Local approval (default)", ["  Signed op: Available", "  1Password approval: Unknown"]);
+					} else if (selection) {
+						notify("Local approval check failed", ["", "Run /1password local again to verify the signed op command."], "error");
+					} else {
+						notify("No approval Mac selected", ["", "Select one with /1password."]);
+					}
 				}
 				return;
 			}
@@ -175,7 +175,8 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput, termi
 				notify(options.size ? `Approval choices: ${Array.from(options.keys()).join(", ")}.` : "No eligible Macs with op found.");
 				return;
 			} else {
-				const current = selected?.kind === "local" ? "local" : selected?.machine.label ?? "none";
+				const defaultChoice = local ? "local" : "none";
+				const current = selected?.kind === "local" ? "local" : selected?.machine.label ?? defaultChoice;
 				const title = `1Password approval Mac (current: ${current})`;
 				const answer = await ctx.ui.select(title, Array.from(options.keys()));
 				if (answer === undefined) return;
@@ -196,7 +197,7 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput, termi
 	pi.registerTool({
 		name: "onepassword_list",
 		label: "1Password list",
-		description: "List 1Password vault or item metadata through the user's selected approval Mac. Use the op skill for account selection and secret handling.",
+		description: "List 1Password vault or item metadata on the selected approval Mac, or on the Pi host by default when signed op is available on macOS. Use the op skill for account selection and secret handling.",
 		parameters: Type.Object({
 			operation: Type.Union([Type.Literal("vaults"), Type.Literal("items")]),
 			account: Type.Optional(Type.String()),
@@ -204,7 +205,8 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput, termi
 		}, { additionalProperties: false }),
 		async execute(_id, input, signal) {
 			if (input?.operation !== "items" && input?.operation !== "vaults") throw new Error("Select vaults or items.");
-			const selection = selected;
+			const local = selected ? null : await localApproval(probe);
+			const selection: Selection | null = selected ?? (local && { kind: "local", executable: local.executable });
 			if (!selection) throw new Error("Select an approval Mac with /1password.");
 			const rows = selection.kind === "local"
 				? await runOp(selection.executable, input, signal)
