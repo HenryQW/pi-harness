@@ -6,7 +6,7 @@ Adapted from [`@pi-minimal/mention-skills`](https://github.com/EviHex/pi-minimal
 
 ## Install
 
-Requires Pi 1.7.0 or later.
+Requires Pi 1.8.0 or later.
 
 ```bash
 pi install npm:@henryqw/pi-skill-mentions

@@ -1,5 +1,5 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { decodeKittyPrintable, fuzzyFilter, type AutocompleteItem } from "@earendil-works/pi-tui";
+import { decodePrintableKey, fuzzyFilter, type AutocompleteItem } from "@earendil-works/pi-tui";
 
 const PROMPT = "When the user writes `/skill:name (skill: path)` or `/prompt:name (prompt: path)`, read the chosen file before acting and follow its instructions. Read it again if its instructions are no longer in context.";
 const INLINE_QUERY = /(?:^|[\s([{<"'`])(\/(?:(skill|prompt):)?([\p{L}\p{N}_.-]*))$/u;
@@ -60,7 +60,7 @@ export default function skillMentions(pi: ExtensionAPI): void {
 			const nativeEditor = editor as CustomEditor;
 			const handleInput = nativeEditor.handleInput.bind(nativeEditor);
 			nativeEditor.handleInput = (data) => {
-				const key = decodeKittyPrintable(data) ?? data;
+				const key = decodePrintableKey(data) ?? data;
 				if (!/^[\/\p{L}\p{N}_.:-]$/u.test(key)) return handleInput(data);
 				const before = nativeEditor.getCursor();
 				handleInput(data);

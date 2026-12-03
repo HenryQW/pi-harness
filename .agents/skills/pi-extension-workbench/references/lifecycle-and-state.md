@@ -25,12 +25,22 @@ Example paths below are relative to `examples/extensions/`.
 - Factories may be async and may run without a session. Register there, but start
   long-lived resources at `session_start` or on demand. Cleanup must be
   idempotent across cancellation, reload, replacement, and exit.
+  Pi 1.8 runs `session_shutdown` when it detects terminal loss and gives
+  cleanup at most five seconds. Do not depend on writes to a lost terminal.
 - Module variables are caches. Persist branch-aware tool state in result
   `details`, non-model data with `appendEntry`, and model content with
   `sendMessage`. Rebuild from `getBranch()`, not all file entries; abandoned
   branches are alternative histories. Verify affected fork/tree/switch paths.
   In Pi 1.5.2, a missing-directory session can switch to a full-history fork
   with a new session identity; this emits switch, not fork, events.
+  In Pi 1.8, `SessionManager.open(path)` uses the stored working directory
+  to select default storage for new sessions, forks, and clones. When you
+  own the `SessionManager`, pass an explicit `sessionDir` for custom storage.
+  Read that choice with `getCustomSessionDir()` on the owned manager.
+  Extensions have a read-only session manager with `getSessionDir()`.
+  When a tree selection takes a user or custom message out of context,
+  `session_before_tree` now includes it in `preparation.entriesToSummarize`.
+  Its parent is `preparation.commonAncestorId`.
 - Pi 1.5.1 and later reject reload during a response or compaction. Command
   handlers can await `ctx.waitForIdle()` before reload; do not wait from a tool
   that must finish before the agent can become idle.

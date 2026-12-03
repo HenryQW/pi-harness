@@ -116,11 +116,24 @@ over `PI_CODING_AGENT_DIR`. See `docs/terminal-setup.md` and `docs/cli.md`.
 | Actual user turn | `sendUserMessage` | `send-user-message.ts` |
 | Stored model-context message | `sendMessage` | `message-renderer.ts` |
 | Durable non-model data | `appendEntry` | `entry-renderer.ts` |
+| Model usage from outside session messages | `appendUsage` (Pi 1.8) | `docs/extensions.md`: pi.appendUsage(record) |
 | In-process signal, without persistence/replay | Namespaced `pi.events` | `event-bus.ts` |
+
+Use `pi.appendUsage(record)` to count model usage that the session messages
+do not carry. Pi includes this usage in session statistics without adding model
+context. See `docs/session-format.md` for the stored entry.
+
+Prefer native shell execution. If you spawn a shell from `getShellConfig()`,
+honor its `commandTransport`. Pi 1.8 uses `"env"` for Git Bash and other
+Windows `bash.exe` shells except Windows Subsystem for Linux launchers. Put
+the command in the variable named by `SHELL_COMMAND_ENV_VAR` for that transport.
 
 Validate command arguments; choose message delivery and `triggerTurn`
 deliberately. A starting run counts as busy, also during
 `before_agent_start`: `ctx.isIdle()` is false, `sendMessage` queues into that
-run, and `sendUserMessage` needs `deliverAs`. Session-changing operations are
+run, and `sendUserMessage` needs `deliverAs`. In Pi 1.8, if two `prompt()`
+calls reach an idle session in the same tick, the second needs
+`streamingBehavior: "steer"` or `"followUp"` to queue. Pi rejects the second
+call without that option. Session-changing operations are
 command-context-only: lifecycle handlers can deadlock. After replacement, use the fresh `withSession` context;
 after `await ctx.reload()`, do not reuse the old extension runtime.

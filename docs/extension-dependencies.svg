@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="extension-dependencies-title extension-dependencies-desc" id="extension-dependencies-root">
   <title id="extension-dependencies-title">Direct dependencies of 20 active Pi extensions</title>
-  <desc id="extension-dependencies-desc">Matrix of 20 active Pi extensions and five internal dependency packages, with 18 direct runtime or peer dependency edges, nine rows with no internal dependencies, and Pi Config Store used by 10 extensions. Pi Herdr Tools uses Pi Herdr for guarded checkout-scoped command recovery. The matrix excludes deprecated extensions. See the package manifests for version requirements.</desc>
+  <desc id="extension-dependencies-desc">Matrix of 20 active Pi extensions and five internal dependency packages, with 18 direct runtime or peer dependency edges, nine rows with no internal dependencies, and Pi Config Store used by 10 extensions. Pi Herdr Tools uses Pi Herdr for guarded command recovery and Pi Task Models for model routing. The matrix excludes deprecated extensions. See the package manifests for version requirements.</desc>
   <defs>
       <style>#extension-dependencies-root { color: #101828; font-family: 'Geist', sans-serif; }
       #extension-dependencies-root .diagram-container { overflow-x: auto; }
