@@ -210,9 +210,9 @@ export function loadTaskModelsConfig(agentDir = getAgentDir()): { source: "file"
  * Every pi-config-store reporter shares one record, so each issue shows one time in each session.
  */
 export function registerTaskModelsConfigReporting(
-	pi: Pick<ExtensionAPI, "on">,
+	pi: Parameters<typeof registerConfigReporting>[0],
 	agentDir = getAgentDir(),
-): (ctx: Pick<ExtensionContext, "hasUI" | "ui">) => void {
+): (ctx: Parameters<ReturnType<typeof registerConfigReporting>["report"]>[0]) => void {
 	const store = taskModelsConfigStore(agentDir);
 	const reporter = registerConfigReporting(pi, [store]);
 	return (ctx) => reporter.report(ctx, store, store.loadSync());

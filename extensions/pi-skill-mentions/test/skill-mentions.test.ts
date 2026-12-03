@@ -72,6 +72,14 @@ test("slash picks an inline Skill or Prompt Template and keeps leading command c
 	assert.deepEqual(submissions, ["/model"]);
 });
 
+test("an xterm shifted slash opens the inline mention picker", async () => {
+	const editor = startEditor(load([command("skill:alpha", "skill", "/skills/alpha/SKILL.md")]));
+	editor.setText("Use ");
+	editor.handleInput("\x1b[27;2;47~");
+	await setImmediate();
+	assert.match(editor.render(80).join("\n"), /alpha/);
+});
+
 test("model requests resolve explicit references against the current registry", () => {
 	const commands = [command("skill:alpha", "skill", "/skills/alpha/SKILL.md")];
 	const emit = load(commands);

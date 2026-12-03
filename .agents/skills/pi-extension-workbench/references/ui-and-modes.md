@@ -44,6 +44,11 @@ unavailable, unless an explicit safe non-UI policy authorizes it. Do not use
   Extend `CustomEditor`, forward unowned input, and compose with prior factories.
   In Pi 1.7, an editor subclass can use the protected `confirmAutocomplete()`
   to apply the selected suggestion with the same rules as `tui.select.confirm`.
+  In Pi 1.8, `Input.setValue()` puts the cursor at the end. It adds an undo
+  step when the value changes. Use native `Input` for prefilled fields and
+  configured deletion keys. If you must handle printable keys yourself, use
+  `decodePrintableKey()` for encoded keys and handle plain text separately.
+  See `overlay-test.ts` for the native example.
 - Markdown transformers receive optional persisted `messageId` and `timestamp`
   fields; both are undefined during live rendering. In Pi 1.5.1 and later, the
   optional `messageTypes` selects surfaces: defaults are user, assistant, and

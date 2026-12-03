@@ -121,14 +121,15 @@ test(`search cancellation preserves the list even after a terminal shrink: ${JSO
 test("search accepts printable selection bindings and Tab enables list shortcuts", async () => {
 	let component!: Component;
 	const terminal = { rows: 11, columns: 80 };
-	const keys = new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.up": "k", "tui.select.down": "j", "tui.select.pageDown": "n", "tui.select.cancel": "q" });
+	const keys = new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.up": "k", "tui.select.down": ["j", "shift+j"], "tui.select.pageDown": "n", "tui.select.cancel": "q" });
 	const ctx = { mode: "tui", ui: { custom(factory: Function) {
 		return new Promise<string | undefined>(done => { component = factory({ terminal, requestRender() {} }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, keys, done); });
 	} } } as unknown as ExtensionContext;
 	const result = selectCommandOutput(ctx, "Commands", ["jqkn first", "jqkn second"], { searchable: true });
 	component.render(80);
-	for (const character of "jqkn") component.handleInput!(character);
-	assert.match(component.render(80).map(stripTerminalSequences).join("\n"), /Search: jqkn/);
+	component.handleInput!("\x1b[27;2;74~"); // Shift+J in xterm modifyOtherKeys mode.
+	for (const character of "qkn") component.handleInput!(character);
+	assert.match(component.render(80).map(stripTerminalSequences).join("\n"), /Search: Jqkn/);
 	component.handleInput!("\t");
 	component.render(80);
 	component.handleInput!("j");

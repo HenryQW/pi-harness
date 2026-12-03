@@ -50,14 +50,21 @@ check its lockfile, scripts, and documented support policy.
 Do not build a custom MCP client or provider for ordinary server registration,
 model selection, or model routing. Classifiers whose `input` includes `"image"`
 can receive image blocks; Pi 1.6 fixes image delivery to llama.cpp classifiers.
-MCP registrations are session/runtime-local;
-register again on load and honor configured server overrides. Pass cancellation
-to network input/output operations. Never log credentials, authorization headers,
-or provider secrets.
+MCP registrations are session/runtime-local. Register again on load and honor
+configured overrides. Put executable arguments in `args`. Keep `command` to
+the executable path or name. In Pi 1.8, `protocol: "auto"` starts with the
+legacy handshake. Set `"2026-07-28"` to require the stateless revision. Use
+the `$schema` URL in `docs/mcp.md` for editor validation of `mcp.json`.
+Pass cancellation to network input/output operations. Never log credentials,
+authorization headers, or provider secrets.
 
 Pi 1.7 adds Radius image generation and lets codemode pass `aspectRatio` and
 `size` to `models.generateImages()`. Check the result's `stopReason` before you
 use its output. Check which options the selected provider and model accept.
+Pi 1.8 passes the current session ID to codemode classifier and image calls.
+For custom OpenRouter chat-completions image models, use
+`"api": "openrouter-chat-images"` in `models.json`. Use `openrouter-images`
+for the dedicated `POST /images` endpoint.
 
 Pi 1.7 preserves the GitHub Copilot prompt cache across thinking-level changes
 on supported Claude 5.x and GPT-6 models. Supported Claude 5.x models also keep

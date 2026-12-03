@@ -1,5 +1,5 @@
 import { DynamicBorder, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { decodeKittyPrintable, getSelectPageIndex, Input, matchesKey, SelectList, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { decodePrintableKey, getSelectPageIndex, Input, matchesKey, SelectList, Text, truncateToWidth } from "@earendil-works/pi-tui";
 
 /** Native selector rows shown at one time. */
 const maxVisible = 10;
@@ -77,7 +77,7 @@ export async function selectCommandOutput(ctx: ExtensionContext, title: string, 
 					tui.requestRender();
 					return;
 				}
-				const printable = searchFocus ? decodeKittyPrintable(data) ?? (/^[^\x00-\x1f\x7f-\x9f]+$/u.test(data) ? data : undefined) : undefined;
+				const printable = searchFocus ? decodePrintableKey(data) ?? (/^[^\x00-\x1f\x7f-\x9f]+$/u.test(data) ? data : undefined) : undefined;
 				if (printable !== undefined) {
 					// Input's global keybindings can also bind printable characters to cancel.
 					input.handleInput(`\x1b[200~${printable}\x1b[201~`);
