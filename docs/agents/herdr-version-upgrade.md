@@ -2,7 +2,7 @@
 
 Audit every stable Herdr release (`v*` tags in [`herdrdev/herdr`](https://github.com/herdrdev/herdr/releases)), including patches. Skip preview builds. Herdr is not an npm dependency: our packages call the `herdr` CLI found on `PATH`, so a Herdr release breaks them at runtime, not at install time or during a typecheck. An audit causes a release only when a decision changes a package.
 
-Set `TARGET` to the target version and `BASE` to the last audited version below. Record both, the `origin/main` SHA, the consumer list, decisions, and validation status in `.context/progress.md`.
+The last audited version is `0.9.5`. Set `BASE` to that version and `TARGET` to the release under review. Record both, the `origin/main` SHA, the consumer list, decisions, and validation status in `.context/progress.md`.
 
 ## 1. Scan for Herdr consumers
 
@@ -61,11 +61,4 @@ Install the target as the active `herdr`, then confirm it with `herdr --version`
 
 Run live checks in a separate workspace (`herdr workspace create --cwd <scratch-repo> --no-focus`) on a scratch Git repository with an `origin` remote, a root `package.json` `test` script, a committed `pnpm-lock.yaml`, and `node_modules/` in `.gitignore`. Without these, isolated validation leaves the worktree dirty. Copy any Skills that the Roles require, such as `pi-extension-workbench`, into the scratch repository. Start Pi with only the local consumers so that installed copies do not duplicate them, for example `herdr agent start live --kind pi --pane <pane> -- -ne -e <repo>/extensions/pi-task-models/extensions/task-models.ts -e <consumer entry>...`. Drive the Pi session with `herdr agent prompt`. Child Pi processes that the consumers start load the installed packages, not the local ones. Close the scratch workspace when you finish.
 
-Add an audit log entry, even when every decision is `none`. Report the consumer list, decisions, live checks, and untested surfaces.
-
-## Audit log
-
-Add one entry per audit: the version range, the date, the consumers, and each `remove` or `change` decision with its changelog item. `none` items need no entry. The last entry's upper version is `BASE`.
-
-- Baseline `0.9.3` (2026-10-10): every package that calls the Herdr CLI (`@henryqw/pi-herdr`, `pi-herdr-tools`, `pi-subagent`, and `pi-pr`) raised its minimum to the latest stable Herdr, without an audit of earlier releases.
-- `0.9.3` to `0.9.5` (2026-10-15): consumers `@henryqw/pi-herdr`, `pi-herdr-tools`, `pi-subagent`, `pi-pr`, and the optional `pi-ask-question`. All `none`; schema `protocol` stays 22. Deferred: the 0.9.4 macOS refusal of too-long commands for a starting shell (#4950) could replace the `pi-herdr` `awaitShellPrompt` probe, but its error code is undocumented and the check is macOS-only. Adopt it only after a live test records a stable error code.
+After the audit, update the baseline version in this guide. Keep detailed findings and validation results in `.context/`.

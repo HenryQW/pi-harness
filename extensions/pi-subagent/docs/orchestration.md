@@ -1,6 +1,6 @@
 # Orchestration and package-author API
 
-Main sends bounded work to native Pi processes in the current checkout. The Pi widget displays each worker. The [31.0.0 candidate audit](./audit-31.md) records the original failures and their regression checks.
+Main sends bounded work to native Pi processes in the current checkout. The Pi widget displays each worker.
 
 ## Direct contract
 

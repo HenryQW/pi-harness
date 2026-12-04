@@ -54,3 +54,5 @@ After you change a package skill that has a suite in [evals/](evals/README.md), 
 ## Knowledge storage
 
 Follow [ADR 005](docs/adr/005-knowledge-tier-model.md): keep durable repository knowledge in git, resumable worktree state in `.context/progress.md`, and cross-project facts in `pi-memory`'s `MEMORY.md` or `USER.md`.
+
+Keep audit reports in the ignored `.context/` directory. Record durable decisions in their owning documentation.
