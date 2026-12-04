@@ -68,7 +68,7 @@ export async function runNativeDirect(input: {
 		const bytes = Buffer.byteLength(text);
 		if (bytes <= input.answerBytes) return { text, inline: text };
 		const answerFile = join(dirname(session.sessionFile), `answer-${session.turn}.md`);
-		await writeFile(answerFile, text, { flag: "wx", mode: 0o600 });
+		await writeFile(answerFile, text, { flag: "wx", mode: 0o400, flush: true });
 		return { text, inline: `${utf8Prefix(text, input.answerBytes)}\n\n[Answer truncated to ${input.answerBytes} of ${bytes} bytes; full answer saved]`, answerFile };
 	} catch (error) {
 		if (error instanceof EphemeralSubagentError && error.usage) input.onUsage(error.usage);

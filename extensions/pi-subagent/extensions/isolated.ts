@@ -1,8 +1,7 @@
-import { basename } from "node:path";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import { capEphemeralSubagentOutput, utf8Prefix, type EphemeralExecutorPool } from "../dist/ephemeral.js";
+import { utf8Prefix, type EphemeralExecutorPool } from "../dist/ephemeral.js";
 import {
 	createCanonicalGitRootResolver,
 	createExactJudgmentExecutor,

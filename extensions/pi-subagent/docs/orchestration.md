@@ -1,6 +1,6 @@
 # Orchestration and package-author API
 
-Main sends bounded work to native Pi processes in the current checkout. The Pi widget displays each worker.
+Main sends bounded work to native Pi processes in the current checkout. The Pi widget displays each worker. The [31.0.0 candidate audit](./audit-31.md) records the original failures and their regression checks.
 
 ## Direct contract
 
@@ -84,11 +84,11 @@ Direct `changeset` is rejected. Use `verification` to attach acceptance checks. 
 }
 ```
 
-Use unique names in a dependency graph. Unknown prerequisites and cycles fail before launch. A dependent receives up to 4,096 bytes of prerequisite answer excerpts. The result preserves the original task order.
+Use unique names in a dependency graph. Unknown prerequisites and cycles fail before launch. A dependent receives up to 4,096 bytes of prerequisite answer excerpts. For each truncated excerpt, the runtime supplies a `fullAnswer` field with the private file path, byte count, and SHA-256 digest. Pi verifies the bytes and gives the dependent a private read-only copy. A missing or changed file blocks that dependent. Short answers need no reference. The result preserves the original task order.
 
-Each writer accepts up to three checks. A request accepts four checks in total. Each check runs the specified executable and arguments in the writer's checkout, with its process lease. Use only checks authorized for that checkout. Each check has a 10-second maximum and retains up to 8,192 bytes of combined output. A definite nonzero exit permits one correction by the same role and one further pass through the checks. A timeout, cancellation or uncertain termination requires inspection.
+Each writer accepts up to three checks. Each check runs the specified executable and arguments in the writer's checkout, with its process lease. Use only checks authorized for that checkout. Each check stops at the shorter of its requested deadline and the configured worker maximum runtime (`timeout.maxMinutes`). Each check retains up to 8,192 bytes of combined output. A definite nonzero exit permits one correction per writer while the workflow has corrections left. The workflow shares `maxCorrections` across its writers. Set it to zero to return the failed check immediately. A timeout, cancellation or uncertain termination requires inspection.
 
-Saved background requests record step intent before launch. After a same-host restart, Main receives the eligible read packets for the original session branch. A durable claim prevents duplicate dispatch of the same packet. An interrupted writer requires termination evidence and inspection of partial changes. Recovery leaves its work in place.
+Saved background requests record step intent before launch. After a same-host restart, Pi starts eligible unstarted reads on the original session branch. It checks their roles, resources, and saved evidence before launch. Recovery requires saved execution limits and applies the stricter of the saved and current limits. Interrupted workers count toward the concurrency limit. Recovery continues the original authorized tool call. Pi checks project trust and tool availability again before launch. For a chain, Pi substitutes the complete preceding answer wherever the task uses `{previous}`. It verifies any saved file before substitution. Live and recovered chains accept up to 16 MiB (16,777,216 bytes) per expanded task, including the template text. Pi rejects a larger task before it starts the worker. Main receives the original workflow result after recovery. A durable claim prevents duplicate dispatch of the same packet. An interrupted writer requires termination evidence and inspection of partial changes. Recovery leaves its work in place.
 
 ### Dry run
 
@@ -197,6 +197,8 @@ If the extension cannot prove termination of the stopped worker, the workflow ke
 
 ### Direct results and records
 
+Main can receive several completed workflows in one follow-up. A combined follow-up has a 4,096-byte limit, including workflow identifiers and statuses. If previews are clipped, the message points to the saved full results. When the identifiers exceed the limit, one private index lists every status and result file.
+
 The extension retrieves each final answer from its exact Pi session file, not its possibly truncated screen. Failed tasks retain the exact saved session path. No whole-run deadline applies.
 
 The tasks in a request share a 4 KiB inline answer budget. Each worker prompt states its share. A longer exact answer is still a success. The result shows a UTF-8-safe prefix and a truncation marker. The recovery section links to a private `answer-<turn>.md` file beside the session file, which holds the full answer. For a write task, the budget applies to the `answer` field of the completion object. A chain step receives the full answer of the previous step in `{previous}`; the budget applies only to the result for Main. The result details keep `answerFile` for each full-answer file. Recovery text includes these paths outside the output limit, even when checkout notes fill the result. A one-line answer that fits the status summary appears only once.
@@ -221,7 +223,7 @@ Older records without saved references show their saved allocation label or exac
 
 ### Checkout change reports
 
-For each task in a write request, the extension takes a Git snapshot of Main's checkout before the worker starts and again when the task ends (success, failure, blocked work, or stop). A snapshot contains the `HEAD` OID and `git status --porcelain=v1 -z --untracked-files=all`, with the content identity of each dirty path. The result of the task then lists:
+For each task in a write request, the extension takes a Git snapshot of Main's checkout before the worker starts and again when the task ends (success, failure, blocked work, or stop). A snapshot contains the `HEAD` OID and `git status --porcelain=v2 -z --untracked-files=all`, with staged object identities, file modes, conflict stages, and working file content for each dirty path. The result of the task then lists:
 
 - New commits from `git rev-list before..after`, as a short OID and subject. If `HEAD` moved to a commit that does not descend from the start `HEAD`, the report says so.
 - Paths with a changed status or content, and the paths that the new commits changed. If the task declares `paths`, each changed path outside them shows `outside declared paths`.
@@ -229,6 +231,8 @@ For each task in a write request, the extension takes a Git snapshot of Main's c
 The report shows at most 10 commits and 20 paths, and it counts the omitted items. Paths outside the declaration come first. The same report is in the `checkout` field of the result details entry. The report does not enforce scope. Checkout admission blocks Main writes during a write request, so the report assigns changes to the worker. It cannot exclude changes from other processes.
 
 For a read request, the extension compares the same snapshot at launch and when each task ends. If `HEAD`, status, or dirty content changed, the result of that task shows `checkout changed during task; result may be stale`.
+
+Both reports detect changes confined to staged content, even when the working file and status codes stay identical.
 
 Outside a Git repository, the extension makes no report and the task continues. If a snapshot fails, the task does not fail; the result shows `change report unavailable: <reason>` (or `stale-read check unavailable: <reason>` for a read request).
 
@@ -246,7 +250,7 @@ The isolated widget shows the recorded task state and any retained workspace. Th
 
 A committed worker without a checked candidate can show attention, not readiness. Status glyphs use the active TUI theme. The text also names the status without color.
 
-The direct widget and result summaries show measured tokens for the current task turn. This count adds input and output tokens from completed assistant usage records. It excludes cache-read and cache-write tokens. A continued worker counts only its new task turn. Missing usage stays unknown. This display count does not change token-limit accounting.
+Direct results and completed widget rows sum `usage.totalTokens` from the worker's completed assistant records, including any correction. The total includes cached tokens when the provider includes them in that field. A continued worker counts only its new task turn. Missing usage stays unknown.
 
 The cost is the sum of `usage.cost.total` from the same records, read in the same session read. Pi uses the provider's billed total when available; otherwise, it uses the catalog estimate. The extension does not replace a billed total with the sum of catalog cost fields. Isolated task state records no usage, so isolated rows show no tokens or cost.
 

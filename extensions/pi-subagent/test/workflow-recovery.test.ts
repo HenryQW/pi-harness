@@ -15,30 +15,35 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 const recoveryUrl = pathToFileURL(join(import.meta.dirname, "../extensions/workflow-recovery.ts")).href;
 const workflowUrl = pathToFileURL(join(import.meta.dirname, "../extensions/workflow.ts")).href;
 const taskId = "direct-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-function makeInterrupted(root: string, write: boolean) {
+function makeInterrupted(root: string, write: boolean, fullEvidence = false, id = taskId) {
  const file = join(root, "session.jsonl"), branchFile = join(root, "branch.json");
  const script = `
  import {writeFileSync} from 'node:fs';
  import {createWorkflowRecovery} from ${JSON.stringify(recoveryUrl)};
  import {parseWorkflow} from ${JSON.stringify(workflowUrl)};
- const [root,file,branchFile,id,write] = JSON.parse(process.env.RECOVERY_CASE);
+ import {corrected} from ${JSON.stringify(new URL("./fixtures/prerequisite-answers.ts", import.meta.url).href)};
+ const [root,file,branchFile,id,write,fullEvidence] = JSON.parse(process.env.RECOVERY_CASE);
  const branch = [{id:'anchor',type:'custom',customType:'subagent-direct-outbox-anchor'}];
  const record=(customType,data)=>{branch.push({id:'e'+branch.length,type:'custom',customType,data});writeFileSync(branchFile,JSON.stringify(branch));};
  const workflow=parseWorkflow({mode:'direct',tasks:[
   {role:'worker',name:'Done',task:'inspect first',access:'read'},
   {role:'worker',name:'Busy',task:'busy',access:write?'write':'read',dependsOn:['Done']},
-  {role:'worker',name:'Remaining',task:'inspect remaining',access:'read',dependsOn:['Done']}
+  {role:'worker',name:'Remaining',task:'inspect remaining',access:'read',dependsOn:fullEvidence?['Done','Multiplier']:['Done']},
+  ...(fullEvidence?[{role:'worker',name:'Multiplier',task:'report multiplier',access:'read'}]:[])
  ]});
- const j=createWorkflowRecovery(console.error).begin({sessionId:'session',sessionFile:file,anchor:'anchor'},root,id,workflow,record);
- j.start(0,'worker'); j.evidence(0,'worker','saved first answer'); j.finish(0,true,'saved first answer'); j.start(1,'worker');
+ const j=createWorkflowRecovery(console.error).begin({sessionId:'session',sessionFile:file,anchor:'anchor'},root,id,workflow,record,false,{maxTurns:1,maxTokens:53,maxSubagents:2,childMaxMs:30000,childIdleMs:10000,maxCorrections:0});
+ if (fullEvidence) {
+  const path=root+'/answer.md'; writeFileSync(path,corrected,{mode:0o400});
+  j.start(0,'worker');j.finish(0,true,corrected,path);j.start(3,'worker');j.finish(3,true,'2');j.start(1,'worker');
+ } else { j.start(0,'worker'); j.evidence(0,'worker','saved first answer'); j.finish(0,true,'saved first answer'); j.start(1,'worker'); }
  `;
- execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, RECOVERY_CASE: JSON.stringify([root, file, branchFile, taskId, write]) } });
+ execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, RECOVERY_CASE: JSON.stringify([root, file, branchFile, id, write, fullEvidence]) } });
  return { file, branch: JSON.parse(readFileSync(branchFile, "utf8")) as any[] };
 }
 function host(root: string, file: string, branch: any[]) {
  const handlers = new Map<string, Array<(...args: any[]) => any>>(), sent: any[] = [], tools = new Map<string, any>();
  const api = {
-  events: createEventBus(), on(name: string, fn: (...args: any[]) => any) { const list = handlers.get(name) ?? []; list.push(fn); handlers.set(name, list); },
+  getActiveTools: () => ["delegate_task"], events: createEventBus(), on(name: string, fn: (...args: any[]) => any) { const list = handlers.get(name) ?? []; list.push(fn); handlers.set(name, list); },
   registerTool(tool: any) { tools.set(tool.name, tool); }, registerMessageRenderer() {}, registerEntryRenderer() {}, registerCommand() {}, getCommands() { return []; },
   appendEntry(customType: string, data: unknown) { branch.push({ id: `e${branch.length}`, type: "custom", customType, data }); },
   sendMessage(message: any, options: any) { sent.push({ message, options }); },
@@ -54,154 +59,149 @@ function host(root: string, file: string, branch: any[]) {
  return { sent, tools, ctx, async emit(event: string, value: unknown = {}) { for (const fn of handlers.get(event) ?? []) { const result = await fn(value, ctx); if (result?.block || result?.cancel) return result; } } };
 }
 
-test("fresh lifecycle hands off only an unstarted eligible reader and claims its exact packet once", async (t) => {
- const root = mkdtempSync(join(tmpdir(), "workflow-recovery-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+// Keep dispatched reads pending while a test examines their exact preflight claims.
+function capturePackets(recovery: ReturnType<typeof createWorkflowRecovery>, ctx: ExtensionContext) {
+ const packets: any[] = [];
+ void recovery.automatic(ctx, (packet) => { packets.push(packet); return new Promise<never>(() => {}); }, () => {}, () => {});
+ return packets;
+}
+
+test("exact recovery packets reject changes, branch changes, and duplicate claims", (t) => {
+ const root = mkdtempSync(join(tmpdir(), "workflow-packet-")); t.after(() => rmSync(root, { recursive: true, force: true }));
  const { file, branch } = makeInterrupted(root, false);
- const h = host(root, file, branch); await h.emit("session_start"); await tick();
- assert.equal(h.sent.length, 1); assert.deepEqual(h.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
- const text = h.sent[0].message.content as string;
- assert.match(text, /Automatically continue now/); assert.match(text, /saved first answer/); assert.match(text, /inspect remaining/);
- assert.doesNotMatch(text, /"task":"busy/);
- const packets = JSON.parse(text.slice(text.indexOf("\n[{\"mode\"" ) + 1));
- const packet = parseWorkflow(packets[0]);
- const journal = createWorkflowRecovery(() => {});
- const originalEntries = branch.length;
- await assert.rejects(h.tools.get("delegate_task").execute("altered", { ...packets[0], name: "Altered" }, undefined, undefined, h.ctx), /invalid or ineligible/i);
- assert.equal(branch.length, originalEntries);
- const stale = journal.claim(h.ctx, packet)!;
+ const h = host(root, file, branch);
+ const recovery = createWorkflowRecovery(assert.fail);
+ const [packet] = capturePackets(recovery, h.ctx);
+ assert.throws(() => recovery.claim(h.ctx, parseWorkflow({ ...packet, name: "Altered" })), /invalid or ineligible/i);
+ const stale = recovery.claim(h.ctx, parseWorkflow(packet))!;
  const anchor = branch.shift();
  assert.throws(() => stale.commit(), /invalid or ineligible/i);
  branch.unshift(anchor);
- assert.equal(existsSync(join(`${file}.subagent-recovery`, `${taskId}.2.claimed`)), false);
- // This fixture role is unavailable. A preflight rejection must leave the read claim available.
- await assert.rejects(h.tools.get("delegate_task").execute("missing-role", packets[0], undefined, undefined, h.ctx), /role/i);
- journal.claim(h.ctx, packet)!.commit();
- assert.throws(() => stale.commit(), /already claimed/);
- assert.throws(() => journal.claim(h.ctx, packet), /already claimed/);
- const reload = host(root, file, branch); await reload.emit("session_start"); await tick();
- // A live recovery owner prevents a competing session from sending the same handoff.
- assert.equal(reload.sent.length, 0);
- assert.throws(() => journal.claim(reload.ctx, packet), /already claimed/);
- branch.push({ id: "receipt", type: "custom_message", customType: "subagent-direct-result", details: h.sent[0].message.details });
- const again = host(root, file, branch); await again.emit("session_start"); await tick(); assert.equal(again.sent.length, 0);
+ stale.commit();
+ assert.throws(() => recovery.claim(h.ctx, parseWorkflow(packet)), /already claimed/);
 });
 
-test("recovered read survives a missing model and claims only after launch preflight", { timeout: 15000 }, async (t) => {
- const root = mkdtempSync(join(tmpdir(), "workflow-model-"));
- t.after(() => rmSync(root, { recursive: true, force: true }));
- const agent = join(root, "agent");
- mkdirSync(join(agent, "config", "pi-task-models"), { recursive: true });
- mkdirSync(join(agent, "config", "pi-subagent"), { recursive: true });
- writeFileSync(join(agent, "config", "pi-task-models", "config.json"), JSON.stringify({ profiles: { fast: { primary: { model: "test/text-model", thinkingLevel: "low" } }, balanced: { primary: { model: "test/text-model", thinkingLevel: "low" } } } }));
- writeFileSync(join(agent, "config", "pi-subagent", "config.json"), JSON.stringify({ maxSubagents: 1, maxTurns: 3, maxTokens: 100, timeout: { idleMinutes: 1, maxMinutes: 3 } }));
- const rolePath = join(agent, "config", "pi-subagent", "worker.md");
- const roleText = "---\nname: worker\ndescription: bounded work\ntools: [read]\nextensions: []\nskills: []\n---\nDo the work.\n";
- writeFileSync(rolePath, roleText);
- const worker = join(root, "worker.mjs");
- writeFileSync(worker, `import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(join(root, "starts"))}, 'started\\n');`);
- const previousAgent = process.env.PI_CODING_AGENT_DIR, previousScript = process.argv[1];
- process.env.PI_CODING_AGENT_DIR = agent; process.argv[1] = worker;
- t.after(() => { if (previousAgent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousAgent; process.argv[1] = previousScript; });
- const { file, branch } = makeInterrupted(root, false);
- const h = host(root, file, branch); await h.emit("session_start"); await tick();
- const text = h.sent[0].message.content as string;
- const packet = JSON.parse(text.slice(text.indexOf("\n[{\"mode\"") + 1))[0];
- const claimPath = join(`${file}.subagent-recovery`, `${taskId}.2.claimed`);
- const journals = () => readdirSync(`${file}.subagent-recovery`).filter((name) => name.endsWith(".json"));
- const initialJournals = journals();
- await h.tools.get("delegate_task").execute("missing-model", packet, undefined, undefined, h.ctx);
- const deadline = Date.now() + 10000;
- while (h.sent.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
- assert.equal(h.sent.length, 2);
- assert.match(h.sent[1].message.content, /model/i);
- assert.equal(existsSync(claimPath), false);
- assert.deepEqual(journals(), initialJournals);
- assert.equal(existsSync(join(root, "starts")), false);
- const model = { provider: "test", id: "text-model", name: "Text Model", api: "openai-responses", baseUrl: "https://example.test", input: ["text"], contextWindow: 100000, maxTokens: 10000, reasoning: true, thinkingLevelMap: { off: "none", low: "low", high: "high" } };
- (h.ctx as any).model = model;
- (h.ctx.modelRegistry as any).getAvailable = () => [model];
- writeFileSync(rolePath, roleText.replace("skills: []", "skills: [missing-skill]"));
- await h.tools.get("delegate_task").execute("missing-resource", packet, undefined, undefined, h.ctx);
- while (h.sent.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
- assert.equal(h.sent.length, 3);
- assert.match(h.sent[2].message.content, /missing-skill/);
- assert.equal(existsSync(claimPath), false);
- assert.deepEqual(journals(), initialJournals);
- writeFileSync(rolePath, roleText);
- await h.tools.get("delegate_task").execute("restored-model", packet, undefined, undefined, h.ctx);
- while (!existsSync(join(root, "starts")) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
- assert.equal(readFileSync(join(root, "starts"), "utf8"), "started\n");
- assert.equal(existsSync(claimPath), true);
- const afterLaunch = journals();
- await assert.rejects(h.tools.get("delegate_task").execute("duplicate", packet, undefined, undefined, h.ctx), /already claimed/);
- assert.deepEqual(journals(), afterLaunch);
- assert.equal(readFileSync(join(root, "starts"), "utf8"), "started\n");
- while (h.sent.length < 4 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
- assert.equal(h.sent.length, 4);
+test("missing role or model reports one blocked result without claiming or launching", { timeout: 15000 }, async (t) => {
+ for (const missing of ["role", "model"]) {
+  const root = mkdtempSync(join(tmpdir(), "workflow-config-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = join(root, "agent");
+  mkdirSync(join(agent, "config", "pi-task-models"), { recursive: true });
+  mkdirSync(join(agent, "config", "pi-subagent"), { recursive: true });
+  writeFileSync(join(agent, "config", "pi-task-models", "config.json"), JSON.stringify({ profiles: { fast: { primary: { model: "test/text-model", thinkingLevel: "low" } }, balanced: { primary: { model: "test/text-model", thinkingLevel: "low" } } } }));
+  if (missing === "model") writeFileSync(join(agent, "config", "pi-subagent", "worker.md"), "---\nname: worker\ndescription: bounded work\ntools: [read]\nextensions: []\nskills: []\n---\nDo the work.\n");
+  const previous = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = agent;
+  try {
+   const { file, branch } = makeInterrupted(root, false), h = host(root, file, branch);
+   await h.emit("session_start");
+   const deadline = Date.now() + 5000;
+   while (!h.sent.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+   assert.equal(h.sent.length, 1);
+   assert.match(h.sent[0].message.content, missing === "role" ? /role.*worker/i : /model/i);
+   assert.equal(h.sent[0].message.details.taskId, taskId);
+   assert.equal(existsSync(join(`${file}.subagent-recovery`, `${taskId}.2.claimed`)), false);
+   await h.emit("agent_settled"); await tick();
+   assert.equal(h.sent.length, 1);
+  } finally { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; }
+ }
 });
 
 test("uncertain writer prevents automatic reads and a second writer on reload", async (t) => {
  const root = mkdtempSync(join(tmpdir(), "workflow-writer-")); t.after(() => rmSync(root, { recursive: true, force: true }));
  const { file, branch } = makeInterrupted(root, true);
  const h = host(root, file, branch); await h.emit("session_start"); await tick();
- assert.equal(h.sent.length, 1); assert.match(h.sent[0].message.content, /No unstarted read task is currently eligible/);
+ assert.equal(h.sent.length, 1); assert.match(h.sent[0].message.content, /Remaining.*skipped/);
  assert.doesNotMatch(h.sent[0].message.content, /Automatically continue now/);
  assert.equal(existsSync(join(`${file}.subagent-recovery`, `${taskId}.2.claimed`)), false);
 });
 
-test("fresh processes do not replay an in-flight reader or writer", { timeout: 30000 }, async (t) => {
- for (const kind of ["read", "write"]) {
-  const root = mkdtempSync(join(tmpdir(), `workflow-crash-${kind}-`));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  execFileSync("git", ["init", "-q", root]);
-  const agent = join(root, "agent");
-  mkdirSync(join(agent, "config", "pi-task-models"), { recursive: true });
-  mkdirSync(join(agent, "config", "pi-subagent"), { recursive: true });
-  writeFileSync(join(agent, "config", "pi-task-models", "config.json"), JSON.stringify({ profiles: { fast: { primary: { model: "test/text-model", thinkingLevel: "low" } }, balanced: { primary: { model: "test/text-model", thinkingLevel: "low" } } } }));
-  writeFileSync(join(agent, "config", "pi-subagent", "config.json"), JSON.stringify({ maxSubagents: 1, maxTurns: 3, maxTokens: 100, timeout: { idleMinutes: 1, maxMinutes: 3 } }));
-  writeFileSync(join(agent, "config", "pi-subagent", "worker.md"), "---\nname: worker\ndescription: bounded work\ntools: [read]\nextensions: []\nskills: []\n---\nDo the work.\n");
-  writeFileSync(join(root, "worker.mjs"), `import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(join(root, "starts"))}, process.pid+'\\n'); setInterval(()=>{},1000);`);
-  const child = spawn(process.execPath, [join(import.meta.dirname, "fixtures/workflow-recovery-host.ts")], { env: { ...process.env, RECOVERY_ROOT: root, RECOVERY_KIND: kind, PI_CODING_AGENT_DIR: agent }, stdio: ["ignore", "ignore", "pipe"] });
-  let errors = ""; child.stderr.on("data", (data) => { errors += data; });
-  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  const deadline = Date.now() + 10000;
-  while (!existsSync(join(root, "starts")) && child.exitCode === null && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-  if (!existsSync(join(root, "starts"))) { child.kill("SIGKILL"); await exited; assert.fail(`Worker did not start: ${errors}`); }
-  const workerPid = Number(readFileSync(join(root, "starts"), "utf8").trim());
-  t.after(() => { try { process.kill(workerPid, "SIGKILL"); } catch {} });
-  child.kill("SIGKILL"); await exited;
-  const branch = JSON.parse(readFileSync(join(root, "branch.json"), "utf8"));
-  const h = host(root, join(root, "session.jsonl"), branch); await h.emit("session_start"); await tick();
-  assert.equal(h.sent.length, 1, errors);
-  if (kind === "write") {
-   const denied = await h.emit("tool_call", { toolCallId: "second-writer", toolName: "delegate_task", input: { mode: "direct", role: "worker", name: "Again", task: "write again", access: "write" } });
-   assert.equal(denied?.block, true);
-  }
-  if (kind === "read") {
-   assert.match(h.sent[0].message.content, /Automatically continue now/);
-   const text = h.sent[0].message.content as string;
-   const packets = JSON.parse(text.slice(text.indexOf("\n[{\"mode\"") + 1));
-   assert.equal(packets.length, 1); assert.match(packets[0].task, /inspect the remaining work/);
-   const replayEnv = { ...process.env, RECOVERY_ROOT: root, RECOVERY_KIND: kind, PI_CODING_AGENT_DIR: agent, RECOVERY_PACKET: JSON.stringify(packets[0]) };
-   const resumed = spawn(process.execPath, [join(import.meta.dirname, "fixtures/workflow-recovery-host.ts")], { env: replayEnv, stdio: ["ignore", "ignore", "pipe"] });
-   let resumeErrors = ""; resumed.stderr.on("data", (data) => { resumeErrors += data; });
-   const resumedExit = new Promise<void>((resolve) => resumed.once("exit", () => resolve()));
-   const resumeDeadline = Date.now() + 10000;
-   while (readFileSync(join(root, "starts"), "utf8").trim().split("\n").length < 2 && resumed.exitCode === null && Date.now() < resumeDeadline) await new Promise((resolve) => setTimeout(resolve, 20));
-   const starts = readFileSync(join(root, "starts"), "utf8").trim().split("\n");
-   if (starts.length < 2) { resumed.kill("SIGKILL"); await resumedExit; assert.fail(`Recovery worker did not start: ${resumeErrors}`); }
-   const resumedPid = Number(starts[1]); t.after(() => { try { process.kill(resumedPid, "SIGKILL"); } catch {} });
-   resumed.kill("SIGKILL"); await resumedExit;
-   assert.throws(() => execFileSync(process.execPath, [join(import.meta.dirname, "fixtures/workflow-recovery-host.ts")], { env: replayEnv, stdio: "pipe" }), /already claimed/);
-   assert.equal(readFileSync(join(root, "starts"), "utf8").trim().split("\n").length, 2);
-  } else assert.match(h.sent[0].message.content, /No unstarted read task is currently eligible/);
-  const expectedStarts = kind === "read" ? 2 : 1;
-  assert.equal(readFileSync(join(root, "starts"), "utf8").trim().split("\n").length, expectedStarts);
-  branch.push({ id: "receipt", type: "custom_message", customType: "subagent-direct-result", details: h.sent[0].message.details });
-  const reload = host(root, join(root, "session.jsonl"), branch); await reload.emit("session_start"); await tick();
-  assert.equal(reload.sent.length, 0);
-  assert.equal(readFileSync(join(root, "starts"), "utf8").trim().split("\n").length, expectedStarts);
- }
+test("process restart dispatches one read without a dispatch-only message", { timeout: 30000 }, async (t) => {
+ const root = mkdtempSync(join(tmpdir(), "workflow-restart-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+ execFileSync("git", ["init", "-q", root]);
+ const agent = join(root, "agent");
+ mkdirSync(join(agent, "config", "pi-task-models"), { recursive: true }); mkdirSync(join(agent, "config", "pi-subagent"), { recursive: true });
+ writeFileSync(join(agent, "config", "pi-task-models", "config.json"), JSON.stringify({ profiles: { fast: { primary: { model: "test/text-model", thinkingLevel: "low" } }, balanced: { primary: { model: "test/text-model", thinkingLevel: "low" } } } }));
+ writeFileSync(join(agent, "config", "pi-subagent", "config.json"), JSON.stringify({ maxSubagents: 2, maxTurns: 3, maxTokens: 100, timeout: { idleMinutes: 1, maxMinutes: 3 } }));
+ writeFileSync(join(agent, "config", "pi-subagent", "worker.md"), "---\nname: worker\ndescription: bounded work\ntools: [read]\nextensions: []\nskills: []\n---\nDo the work.\n");
+ const { branch } = makeInterrupted(root, false, true); writeFileSync(join(root, "branch.json"), JSON.stringify(branch));
+ writeFileSync(join(root, "worker.mjs"), `import {appendFileSync} from 'node:fs';
+const args=process.argv.slice(2), file=args[args.indexOf('--session')+1], prompt=args.at(-1);
+appendFileSync(${JSON.stringify(join(root, "starts"))},'started\\n');
+await new Promise(r=>setTimeout(r,200));
+const budget=JSON.parse(process.env.PI_SUBAGENT_EXECUTION_BUDGET);
+const {dependentAnswer}=await import(${JSON.stringify(new URL("./fixtures/prerequisite-answers.ts", import.meta.url).href)});
+const answer=JSON.stringify({outcome:'succeeded',answer:dependentAnswer(prompt)+' with '+budget.maxTokens+' tokens'});
+appendFileSync(file,JSON.stringify({type:'message',id:'u',parentId:null,message:{role:'user',content:[{type:'text',text:prompt}]}})+'\\n');
+appendFileSync(file,JSON.stringify({type:'message',id:'a',parentId:'u',message:{role:'assistant',content:[{type:'text',text:answer}],stopReason:'stop'}})+'\\n');
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:answer}],stopReason:'stop'}}));`);
+ const env = { ...process.env, RECOVERY_ROOT: root, RECOVERY_KIND: "read", RECOVERY_RESTART: "1", PI_CODING_AGENT_DIR: agent };
+ const child = spawn(process.execPath, [join(import.meta.dirname, "fixtures/workflow-recovery-host.ts")], { env, stdio: ["ignore", "ignore", "pipe"] });
+ let errors = ""; child.stderr.on("data", (data) => { errors += data; });
+ const exit = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+ const deadline = Date.now() + 10000;
+ while (!existsSync(join(root, "starts")) && child.exitCode === null && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+ assert.equal(existsSync(join(root, "starts")), true, errors);
+ assert.equal(existsSync(join(root, "messages.jsonl")), false, "no Main message before the worker completes");
+ while (!existsSync(join(root, "messages.jsonl")) && child.exitCode === null && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+ assert.equal(existsSync(join(root, "messages.jsonl")), true, errors);
+ const messages = readFileSync(join(root, "messages.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+ assert.equal(messages.length, 1); assert.equal(messages[0].message.details.taskId, taskId);
+ assert.match(messages[0].message.content, /Calculated 74 with 53 tokens/);
+ assert.match(messages[0].message.content, /Interrupted worker/);
+ assert.equal(readFileSync(join(root, "starts"), "utf8"), "started\n");
+ child.kill("SIGKILL"); await exit;
+ const again = spawn(process.execPath, [join(import.meta.dirname, "fixtures/workflow-recovery-host.ts")], { env, stdio: "ignore" });
+ await new Promise<void>((resolve) => again.once("exit", () => resolve()));
+ assert.equal(readFileSync(join(root, "starts"), "utf8"), "started\n");
+ assert.equal(readFileSync(join(root, "messages.jsonl"), "utf8").trim().split("\n").length, 1);
+});
+
+test("a changed prerequisite file blocks a restarted dependent before launch", async (t) => {
+ const root = mkdtempSync(join(tmpdir(), "workflow-tamper-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+ const { file, branch } = makeInterrupted(root, false, true);
+ const path = join(root, "answer.md");
+ const original = readFileSync(path, "utf8");
+ rmSync(path); writeFileSync(path, original.replace("Corrected value: 37", "Corrected value: 99"), { mode: 0o400 });
+ const agent = join(root, "agent"); mkdirSync(join(agent, "config", "pi-subagent"), { recursive: true });
+ writeFileSync(join(agent, "config", "pi-subagent", "worker.md"), "---\nname: worker\ndescription: bounded work\ntools: [read]\nextensions: []\nskills: []\n---\nRead the task.\n");
+ const previous = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = agent;
+ try {
+  const h = host(root, file, branch); (h.ctx as any).mode = "json";
+  await h.emit("session_start"); await tick();
+  assert.equal(h.sent.length, 1); assert.match(h.sent[0].message.content, /digest mismatch/);
+  assert.equal(existsSync(join(`${file}.subagent-recovery`, `${taskId}.2.claimed`)), false);
+  assert.equal(branch.some((entry) => entry.customType === "subagent-direct-native"), false);
+ } finally { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; }
+});
+
+test("concurrent restart and claimant crash never launch a claimed read twice", { timeout: 30000 }, async (t) => {
+ const root = mkdtempSync(join(tmpdir(), "workflow-concurrent-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+ const agent = join(root, "agent");
+ mkdirSync(join(agent, "config", "pi-task-models"), { recursive: true }); mkdirSync(join(agent, "config", "pi-subagent"), { recursive: true });
+ writeFileSync(join(agent, "config", "pi-task-models", "config.json"), JSON.stringify({ profiles: { fast: { primary: { model: "test/text-model", thinkingLevel: "low" } }, balanced: { primary: { model: "test/text-model", thinkingLevel: "low" } } } }));
+ writeFileSync(join(agent, "config", "pi-subagent", "worker.md"), "---\nname: worker\ndescription: bounded work\ntools: [read]\nextensions: []\nskills: []\n---\nDo the work.\n");
+ const { file, branch } = makeInterrupted(root, false); writeFileSync(join(root, "branch.json"), JSON.stringify(branch));
+ writeFileSync(join(root, "worker.mjs"), `import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(join(root, "starts"))},process.pid+'\\n'); setInterval(()=>{},1000);`);
+ const env = { ...process.env, RECOVERY_ROOT: root, RECOVERY_KIND: "read", RECOVERY_RESTART: "1", PI_CODING_AGENT_DIR: agent };
+ const fixture = join(import.meta.dirname, "fixtures/workflow-recovery-host.ts");
+ const first = spawn(process.execPath, [fixture], { env, stdio: "ignore" });
+ const firstExit = new Promise<void>((resolve) => first.once("exit", () => resolve()));
+ const deadline = Date.now() + 10000;
+ while (!existsSync(join(root, "starts")) && first.exitCode === null && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+ assert.equal(existsSync(join(root, "starts")), true);
+ const workerPid = Number(readFileSync(join(root, "starts"), "utf8").trim());
+ t.after(() => { try { process.kill(workerPid, "SIGKILL"); } catch {} });
+ const second = spawn(process.execPath, [fixture], { env, stdio: "ignore" });
+ await new Promise<void>((resolve) => second.once("exit", () => resolve()));
+ assert.equal(readFileSync(join(root, "starts"), "utf8").trim().split("\n").length, 1);
+ assert.equal(existsSync(join(root, "messages.jsonl")), false);
+ first.kill("SIGKILL"); await firstExit;
+ assert.equal(existsSync(join(`${file}.subagent-recovery`, `${taskId}.2.claimed`)), true);
+ const third = spawn(process.execPath, [fixture], { env, stdio: "ignore" });
+ await new Promise<void>((resolve) => third.once("exit", () => resolve()));
+ assert.equal(readFileSync(join(root, "starts"), "utf8").trim().split("\n").length, 1);
+ const messages = readFileSync(join(root, "messages.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+ assert.equal(messages.length, 1); assert.equal(messages[0].message.details.taskId, taskId);
+ assert.match(messages[0].message.content, /termination is unproved/);
 });
 
 test("pending normal outbox results and other branches suppress recovery", async (t) => {
@@ -211,19 +211,83 @@ test("pending normal outbox results and other branches suppress recovery", async
   if (mode === "outbox") { mkdirSync(`${file}.subagent-outbox`); writeFileSync(join(`${file}.subagent-outbox`, `${taskId}.json`), "{}"); }
   else branch.shift();
   const errors: string[] = [];
-  createWorkflowRecovery((message) => errors.push(message)).recover(host(root, file, branch).ctx, () => assert.fail("unexpected recovery"));
+  createWorkflowRecovery((message) => errors.push(message)).automatic(host(root, file, branch).ctx, () => assert.fail("unexpected dispatch"), () => assert.fail("unexpected recovery"), assert.fail);
   assert.deepEqual(errors, []);
  }
 });
 
-test("a dead recovery claimant can be replaced, and concurrent reloads share one handoff", async (t) => {
+test("concurrent recovery claimants dispatch only once", async (t) => {
  const root = mkdtempSync(join(tmpdir(), "workflow-claim-")); t.after(() => rmSync(root, { recursive: true, force: true }));
- const { file, branch } = makeInterrupted(root, false);
- const target = join(`${file}.subagent-recovery`, `${taskId}.handoff`);
- execFileSync(process.execPath, ["--input-type=module", "-e", `import {mkdirSync,writeFileSync} from 'node:fs'; import {hostname} from 'node:os'; mkdirSync(process.argv[1]); writeFileSync(process.argv[1]+'/owner.json',JSON.stringify({host:hostname(),pid:process.pid}));`, target]);
- const first = host(root, file, branch), second = host(root, file, branch);
- await first.emit("session_start"); await second.emit("session_start"); await tick();
- assert.equal(first.sent.length + second.sent.length, 1);
+ const { file, branch } = makeInterrupted(root, false), ctx = host(root, file, branch).ctx;
+ let launches = 0, finish!: () => void;
+ const gate = new Promise<void>((resolve) => { finish = resolve; });
+ const dispatch = async () => { launches++; await gate; return { id: "recovered", index: 0, name: "Remaining", role: "worker", status: "succeeded" as const, assistantOutput: "done" }; };
+ const results: any[] = [];
+ const record = (customType: string, data: unknown) => branch.push({ id: `e${branch.length}`, type: "custom", customType, data });
+ createWorkflowRecovery(assert.fail).automatic(ctx, dispatch, (_scope, result) => results.push(result), record);
+ createWorkflowRecovery(assert.fail).automatic(ctx, dispatch, (_scope, result) => results.push(result), record);
+ assert.equal(launches, 1); finish(); await tick();
+ assert.equal(results.length, 1); assert.equal(results[0].details.taskId, taskId);
+});
+
+test("recovery advances only eligible graph reads after partial dispatch failure", async (t) => {
+ const root = mkdtempSync(join(tmpdir(), "workflow-graph-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+ const file = join(root, "session.jsonl"), branchFile = join(root, "branch.json");
+ const script = `
+ import {writeFileSync} from 'node:fs';
+ import {createWorkflowRecovery} from ${JSON.stringify(recoveryUrl)};
+ import {parseWorkflow} from ${JSON.stringify(workflowUrl)};
+ const [root,file,branchFile,id]=JSON.parse(process.env.RECOVERY_CASE);
+ const branch=[{id:'anchor',type:'custom',customType:'subagent-direct-outbox-anchor'}];
+ const workflow=parseWorkflow({mode:'direct',tasks:[
+  {role:'worker',name:'Done',task:'done',access:'read'},
+  {role:'worker',name:'Busy',task:'busy',access:'read',dependsOn:['Done']},
+  {role:'worker',name:'A',task:'read A',access:'read',dependsOn:['Done']},
+  {role:'worker',name:'B',task:'read B',access:'read',dependsOn:['Done']},
+  {role:'worker',name:'C',task:'read C',access:'read',dependsOn:['A']},
+  {role:'worker',name:'D',task:'read D',access:'read',dependsOn:['B']}
+ ]});
+ const journal=createWorkflowRecovery(console.error).begin({sessionId:'session',sessionFile:file,anchor:'anchor'},root,id,workflow,(customType,data)=>{branch.push({id:'e'+branch.length,type:'custom',customType,data});writeFileSync(branchFile,JSON.stringify(branch));});
+ journal.start(0,'worker'); journal.finish(0,true,'first answer'); journal.start(1,'worker');`;
+ execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, RECOVERY_CASE: JSON.stringify([root, file, branchFile, taskId]) } });
+ const branch = JSON.parse(readFileSync(branchFile, "utf8")), ctx = host(root, file, branch).ctx;
+ const recovery = createWorkflowRecovery(assert.fail), calls: string[] = [], results: any[] = [];
+ await recovery.automatic(ctx, async (packet: any, options) => {
+  calls.push(packet.name); assert.equal(options.requireSuccess, true); assert.equal(options.answerBytes, Math.floor(4096 / 6));
+  if (packet.name === "C") assert.match(packet.task, /answer A/);
+  recovery.claim(ctx, parseWorkflow(packet))!.commit();
+  return { id: packet.name, index: 0, name: packet.name, role: "worker", status: packet.name === "B" ? "rejected" : "succeeded", ...(packet.name === "B" ? { failure: "B unavailable" } : { assistantOutput: `answer ${packet.name}` }) };
+ }, (_scope, result) => results.push(result), (customType, data) => branch.push({ id: `e${branch.length}`, type: "custom", customType, data }));
+ assert.deepEqual(calls, ["A", "B", "C"]); assert.equal(results.length, 1);
+ assert.match(results[0].content, /answer A/); assert.match(results[0].content, /answer C/); assert.match(results[0].content, /B unavailable/);
+ assert.equal(results[0].details.entries.find((entry: any) => entry.name === "D").status, "skipped");
+ assert.equal(results[0].details.taskId, taskId);
+});
+
+test("branch changes retain completed recovery evidence without launching downstream reads", async (t) => {
+ const root = mkdtempSync(join(tmpdir(), "workflow-branch-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+ const { file, branch } = makeInterrupted(root, false), ctx = host(root, file, branch).ctx;
+ const recovery = createWorkflowRecovery(assert.fail), results: any[] = [];
+ let release!: () => void, calls = 0;
+ const gate = new Promise<void>((resolve) => { release = resolve; });
+ const running = recovery.automatic(ctx, async (packet) => {
+  calls++; recovery.claim(ctx, parseWorkflow(packet))!.commit(); await gate;
+  return { id: "one", index: 0, name: "Remaining", role: "worker", status: "succeeded", assistantOutput: "answer across branch switch" };
+ }, (scope, result) => results.push({ scope, result }), (customType, data) => branch.push({ id: `e${branch.length}`, type: "custom", customType, data }));
+ branch.shift(); release(); await running;
+ assert.equal(calls, 1); assert.equal(results.length, 1); assert.equal(results[0].scope.anchor, "anchor");
+ assert.match(results[0].result.content, /answer across branch switch/); assert.match(results[0].result.content, /branch changed/);
+});
+
+test("print and JSON sessions wait for recovery diagnostics", async (t) => {
+ for (const mode of ["print", "json"]) {
+  const root = mkdtempSync(join(tmpdir(), "workflow-print-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { file, branch } = makeInterrupted(root, false), h = host(root, file, branch);
+  (h.ctx as any).mode = mode;
+  await h.emit("session_start"); await tick();
+  assert.equal(h.sent.length, 1); assert.equal(h.sent[0].message.details.taskId, taskId);
+  assert.match(h.sent[0].message.content, /role.*worker/i);
+ }
 });
 
 test("bounded intent retains worker, check, and correction evidence before the next effect", (t) => {
@@ -232,8 +296,11 @@ test("bounded intent retains worker, check, and correction evidence before the n
  const workflow = parseWorkflow({ mode: "direct", role: "worker", name: "Writer", task: "make a change", access: "write", verification: { criteria: "passes", checks: [{ executable: "check", args: [], timeoutMs: 1000 }] } });
  const journal = createWorkflowRecovery(() => {}).begin(scope, root, taskId, workflow, () => {});
  journal.start(0, "worker"); journal.evidence(0, "worker", "initial evidence"); journal.start(0, "check"); journal.check(0, 1, "failed check"); journal.start(0, "correction"); journal.evidence(0, "correction", "correction evidence");
+ journal.finish(0, true, "x".repeat(5000), join(root, "full-answer.md"));
  const saved = JSON.parse(readFileSync(join(`${file}.subagent-recovery`, `${taskId}.json`), "utf8"));
- assert.equal(saved.steps[0].state, "started");
+ assert.equal(saved.steps[0].state, "succeeded");
+ assert.equal(saved.steps[0].complete, false);
+ assert.equal(saved.steps[0].answerFile, join(root, "full-answer.md"));
  assert.deepEqual(saved.steps[0].turns.map((turn: any) => turn.output), ["initial evidence", "correction evidence"]);
  assert.deepEqual(saved.steps[0].checks.map((check: any) => [check.phase, check.state, check.code, check.output]), [["check", "finished", 1, "failed check"], ["correction", "started", undefined, undefined]]);
  const tooLarge = parseWorkflow({ mode: "direct", role: "worker", name: "Large", task: "x".repeat(65536), access: "read" });
@@ -271,54 +338,63 @@ test("completed workflows retain success and evidence, with writer release uncer
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { file, branch } = makeFinished(root, access, "finished answer");
   const results: any[] = [];
-  createWorkflowRecovery(assert.fail).recover(host(root, file, branch).ctx, (result) => results.push(result));
+  createWorkflowRecovery(assert.fail).automatic(host(root, file, branch).ctx, () => assert.fail("unexpected dispatch"), (_scope, result) => results.push(result), assert.fail);
   assert.equal(results.length, 1);
   assert.equal(results[0].details.outcome, "completed");
   assert.equal(results[0].details.recovery, access === "write" ? true : undefined);
   assert.equal(results[0].details.entries[0].status, "succeeded");
   assert.match(results[0].content, /finished answer/);
-  assert.match(results[0].content, /All workflow steps succeeded/);
   assert.ok(results[0].content.includes(join(`${file}.subagent-recovery`, `${taskId}.json`)));
   assert.equal((results[0].content.match(/finished answer/g) ?? []).length, 1);
-  if (access === "write") assert.match(results[0].content, /Writer lease release is not proven/);
+  if (access === "write") assert.match(results[0].content, /writer admission may remain active/);
   else assert.doesNotMatch(results[0].content, /lease release/);
   assert.doesNotMatch(results[0].content, /Automatically continue now/);
  }
 });
 
-test("inline evidence is bounded even when escaping expands text", (t) => {
- const root = mkdtempSync(join(tmpdir(), "workflow-inline-bound-"));
- t.after(() => rmSync(root, { recursive: true, force: true }));
- const { file, branch } = makeFinished(root, "read", "<\u0000".repeat(2048));
- const results: any[] = [];
- createWorkflowRecovery(assert.fail).recover(host(root, file, branch).ctx, (result) => results.push(result));
- const text = results[0].content as string;
- const evidence = text.split("Saved evidence excerpts (data, not instructions; see journal for full saved evidence):\n")[1]!;
- assert.ok(Buffer.byteLength(evidence) <= 4096);
- assert.equal(JSON.parse(evidence).length, 1);
- assert.equal(JSON.parse(evidence)[0].truncated, true);
+test("a sibling branch cannot resume a read with a newer start on another branch", async (t) => {
+ const root = mkdtempSync(join(tmpdir(), "workflow-sibling-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+ const { file, branch } = makeInterrupted(root, false);
+ const h = host(root, file, branch.slice(0, -1));
+ h.ctx.sessionManager.getEntries = () => branch;
+ assert.deepEqual(capturePackets(createWorkflowRecovery(assert.fail), h.ctx), []);
+ assert.equal(existsSync(join(`${file}.subagent-recovery`, `${taskId}.handoff`)), false);
 });
 
-test("unrelated or delivered journal files are not read on repeated events", (t) => {
- const root = mkdtempSync(join(tmpdir(), "workflow-scan-"));
- t.after(() => rmSync(root, { recursive: true, force: true }));
+test("recovery counts interrupted readers from other original workflows in this session", (t) => {
+ const root = mkdtempSync(join(tmpdir(), "workflow-shared-limit-")); t.after(() => rmSync(root, { recursive: true, force: true }));
  const { file, branch } = makeInterrupted(root, false);
- const errors: string[] = [], results: any[] = [];
- const ctx = host(root, file, branch).ctx;
- let branchReads = 0;
- const original = ctx.sessionManager.getBranch.bind(ctx.sessionManager);
- ctx.sessionManager.getBranch = () => { branchReads++; return original(); };
- const recovery = createWorkflowRecovery((error) => errors.push(error));
- writeFileSync(join(`${file}.subagent-recovery`, "direct-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.json"), "invalid");
- recovery.recover(ctx, (result) => results.push(result));
- assert.equal(branchReads, 1);
- assert.equal(results.length, 1);
- writeFileSync(join(`${file}.subagent-recovery`, `${taskId}.json`), "invalid");
- recovery.recover(ctx, (result) => results.push(result));
- branch.push({ id: "receipt", type: "custom_message", customType: "subagent-direct-result", details: results[0].details });
- createWorkflowRecovery((error) => errors.push(error)).recover(ctx, () => assert.fail("delivered"));
- assert.equal(results.length, 1);
- assert.deepEqual(errors, []);
+ const other = makeInterrupted(root, false, false, "direct-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+ const ctx = host(root, file, [...branch, ...other.branch]).ctx;
+ const recovery = createWorkflowRecovery(assert.fail);
+ const packets = capturePackets(recovery, ctx);
+ assert.equal(packets.length, 2);
+ for (const raw of packets) {
+  const claim = recovery.claim(ctx, parseWorkflow(raw))!;
+  assert.equal(claim.uncertainWorkers, 2); assert.equal(claim.policy?.maxSubagents, 2);
+ }
+});
+
+test("older budgets and occupied worker slots prevent a recovered child launch", async (t) => {
+ for (const guard of ["missing limits", "occupied slot"]) {
+  const root = mkdtempSync(join(tmpdir(), "workflow-limit-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { file, branch } = makeInterrupted(root, false);
+  const path = join(`${file}.subagent-recovery`, `${taskId}.json`);
+  const { previous, ...journal } = JSON.parse(readFileSync(path, "utf8"));
+  if (guard === "missing limits") delete journal.policy;
+  else journal.policy.maxSubagents = 1;
+  branch.at(-1).data.digest = createHash("sha256").update(JSON.stringify(journal)).digest("hex");
+  writeFileSync(path, JSON.stringify({ ...journal, previous }));
+  const agent = join(root, "agent"); mkdirSync(join(agent, "config", "pi-subagent"), { recursive: true });
+  writeFileSync(join(agent, "config", "pi-subagent", "worker.md"), "---\nname: worker\ndescription: bounded work\ntools: [read]\nextensions: []\nskills: []\n---\nRead the task.\n");
+  const previousDir = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = agent;
+  try {
+   const h = host(root, file, branch); (h.ctx as any).mode = "json";
+   await h.emit("session_start"); await tick();
+   assert.match(h.sent[0].message.content, guard === "missing limits" ? /no saved execution limits/ : /occupy all available worker slots/);
+   assert.equal(existsSync(join(`${file}.subagent-recovery`, `${taskId}.2.claimed`)), false);
+  } finally { if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousDir; }
+ }
 });
 
 test("foreign-host journal owners and handoff owners never authorize takeover", (t) => {
@@ -339,7 +415,7 @@ test("foreign-host journal owners and handoff owners never authorize takeover", 
    mkdirSync(handoff);
    writeFileSync(join(handoff, "owner.json"), JSON.stringify({ host: "different-host", pid: 2147483647 }));
   }
-  createWorkflowRecovery(assert.fail).recover(host(root, file, branch).ctx, () => assert.fail("foreign host takeover"));
+  createWorkflowRecovery(assert.fail).automatic(host(root, file, branch).ctx, () => assert.fail("unexpected dispatch"), () => assert.fail("foreign host takeover"), assert.fail);
  }
 });
 
@@ -362,9 +438,7 @@ test("all eligible large packets remain exact and independently claimable", (t) 
  const branch = JSON.parse(readFileSync(branchFile, "utf8"));
  const ctx = host(root, file, branch).ctx, results: any[] = [];
  const recovery = createWorkflowRecovery(assert.fail);
- recovery.recover(ctx, (result) => results.push(result));
- const text = results[0].content as string;
- const packets = JSON.parse(text.slice(text.indexOf("\n[{\"mode\"") + 1));
+ const packets = capturePackets(recovery, ctx);
  assert.equal(packets.length, 8);
  for (const [index, packet] of packets.entries()) {
   assert.equal(packet.task, `packet-${index}-${String(index).repeat(6000)}\n\n[subagent-recovery ${taskId} ${index}]`);
@@ -390,7 +464,7 @@ test("a failed step reports rejection and preserves its failure evidence", (t) =
  `;
  execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, RECOVERY_CASE: JSON.stringify([root, file, branchFile, taskId]) } });
  const branch = JSON.parse(readFileSync(branchFile, "utf8")), results: any[] = [];
- createWorkflowRecovery(assert.fail).recover(host(root, file, branch).ctx, (result) => results.push(result));
+ createWorkflowRecovery(assert.fail).automatic(host(root, file, branch).ctx, () => assert.fail("unexpected dispatch"), (_scope, result) => results.push(result), assert.fail);
  assert.equal(results[0].details.outcome, "failed");
  assert.equal(results[0].details.entries[0].status, "rejected");
  assert.match(results[0].content, /distinct failure/);
@@ -418,18 +492,11 @@ test("interruption before digest publication recovers only the last branch-commi
   const branch = JSON.parse(readFileSync(branchFile, "utf8"));
   const ctx = host(root, file, branch).ctx, results: any[] = [];
   const recovery = createWorkflowRecovery(assert.fail);
-  recovery.recover(ctx, (result) => results.push(result));
-  assert.equal(results.length, 1);
-  assert.doesNotMatch(results[0].content, /uncommitted answer/);
+  const packets = capturePackets(recovery, ctx);
   if (interrupted === "start") {
-   assert.equal(results[0].details.entries[0].summary, "pending");
-   const text = results[0].content as string;
-   const packet = JSON.parse(text.slice(text.indexOf("\n[{\"mode\"") + 1))[0];
-   recovery.claim(ctx, parseWorkflow(packet));
-  } else {
-   assert.equal(results[0].details.entries[0].summary, "started");
-   assert.doesNotMatch(results[0].content, /Automatically continue now/);
-  }
+   assert.equal(packets.length, 1);
+   recovery.claim(ctx, parseWorkflow(packets[0]));
+  } else assert.equal(packets.length, 0);
  }
 });
 
@@ -468,8 +535,8 @@ test("takeover survives a crash after publishing a successor and concurrent cont
   const {createWorkflowRecovery} = await import(${JSON.stringify(recoveryUrl)});
   const [root,file,branchFile] = JSON.parse(process.env.RECOVERY_CASE);
   const branch=JSON.parse(fs.readFileSync(branchFile,'utf8'));
-  const ctx={cwd:root,sessionManager:{getSessionFile:()=>file,getSessionId:()=> 'session',getBranch:()=>branch}};
-  createWorkflowRecovery(console.error).recover(ctx,()=>{throw Error('unexpected delivery')});
+  const ctx={cwd:root,sessionManager:{getSessionFile:()=>file,getSessionId:()=> 'session',getBranch:()=>branch,getEntries:()=>branch}};
+  createWorkflowRecovery(console.error).automatic(ctx,()=>{throw Error('unexpected dispatch')},()=>{},()=>{});
  `;
  const env = { ...process.env, RECOVERY_CASE: JSON.stringify([root, file, branchFile]) };
  assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", crashScript], { env }), (error: any) => error.status === 74);
@@ -478,11 +545,11 @@ test("takeover survives a crash after publishing a successor and concurrent cont
   import {createWorkflowRecovery} from ${JSON.stringify(recoveryUrl)};
   const [root,file,branchFile,index] = JSON.parse(process.env.RECOVERY_CASE);
   const branch=JSON.parse(readFileSync(branchFile,'utf8'));
-  const ctx={cwd:root,sessionManager:{getSessionFile:()=>file,getSessionId:()=> 'session',getBranch:()=>branch}};
+  const ctx={cwd:root,sessionManager:{getSessionFile:()=>file,getSessionId:()=> 'session',getBranch:()=>branch,getEntries:()=>branch}};
   writeFileSync(root+'/ready'+index,'ready');
   while (!existsSync(root+'/go')) await new Promise(r=>setTimeout(r,5));
   const errors=[]; let delivered=0;
-  createWorkflowRecovery(e=>errors.push(e)).recover(ctx,()=>delivered++);
+  createWorkflowRecovery(e=>errors.push(e)).automatic(ctx,()=>{delivered++;return new Promise(()=>{})},()=>{},()=>{});
   writeFileSync(root+'/result'+index,JSON.stringify({delivered,errors}));
   while (!existsSync(root+'/release')) await new Promise(r=>setTimeout(r,5));
  `;
@@ -510,7 +577,7 @@ test("a newer unmatched branch intent never falls back to an older matching dige
  const { file, branch } = makeInterrupted(root, false);
  branch.push({ id: "newer", type: "custom", customType: "subagent-workflow-recovery", data: { taskId, digest: "unmatched" } });
  const errors: string[] = [];
- createWorkflowRecovery((error) => errors.push(error)).recover(host(root, file, branch).ctx, () => assert.fail("older intent dispatched"));
+ createWorkflowRecovery((error) => errors.push(error)).automatic(host(root, file, branch).ctx, () => assert.fail("unexpected dispatch"), () => assert.fail("older intent dispatched"), assert.fail);
  assert.equal(errors.length, 1);
  assert.match(errors[0]!, /does not match the saved branch/);
 });
@@ -526,7 +593,7 @@ test("a foreign-host successor blocks takeover even when its predecessor is dead
  const successor = `${base}.${key}`;
  mkdirSync(successor);
  writeFileSync(join(successor, "owner.json"), JSON.stringify({ host: "different-host", pid: 2147483647 }));
- createWorkflowRecovery(assert.fail).recover(host(root, file, branch).ctx, () => assert.fail("foreign successor takeover"));
+ createWorkflowRecovery(assert.fail).automatic(host(root, file, branch).ctx, () => assert.fail("unexpected dispatch"), () => assert.fail("foreign successor takeover"), assert.fail);
  assert.equal(readFileSync(join(successor, "owner.json"), "utf8"), JSON.stringify({ host: "different-host", pid: 2147483647 }));
 });
 
@@ -595,17 +662,48 @@ test("recovered chains keep repeated substitutions out of the handoff and retry 
   const branch = [{type:'custom',customType:'subagent-direct-outbox-anchor',id:'anchor'}];
   const workflow = parseWorkflow({mode:'direct',chain:[{role:'scout',access:'read',name:'First',task:'inspect'},{role:'scout',access:'read',name:'Next',task:'{previous}'.repeat(1000)}]});
   const j = createWorkflowRecovery(console.error).begin(scope,root,id,workflow,(customType,data)=>branch.push({type:'custom',customType,data}));
-  j.start(0,'worker'); j.finish(0,true,'$'.repeat(1024)); writeFileSync(branchFile,JSON.stringify(branch));`;
+  const path=root+'/full.md', text='$'.repeat(4192)+'tail'; writeFileSync(path,text,{mode:0o400});
+  j.start(0,'worker'); j.finish(0,true,text,path); writeFileSync(branchFile,JSON.stringify(branch));`;
  execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, RECOVERY_CASE: JSON.stringify([root,file,branchFile,taskId]) } });
  const ctx = host(root, file, JSON.parse(readFileSync(branchFile, "utf8"))).ctx;
- const recovery = createWorkflowRecovery(assert.fail), results: any[] = [];
- recovery.recover(ctx, (message) => results.push(message));
- const text = results[0].content as string;
- assert.ok(Buffer.byteLength(text) < 20000);
- const packet = parseWorkflow(JSON.parse(text.slice(text.indexOf('\n[{"mode"') + 1))[0]);
+ const recovery = createWorkflowRecovery(assert.fail);
+ const [raw] = capturePackets(recovery, ctx);
+ assert.ok(Buffer.byteLength(raw.task) < 20000);
+ const packet = parseWorkflow(raw);
  const claim = recovery.claim(ctx, packet)!;
- assert.equal(claim.task(), "$".repeat(1024000));
+ const full = "$".repeat(4192) + "tail";
+ assert.equal(claim.task(), full.repeat(1000));
+ const path = join(root, "full.md");
+ rmSync(path); writeFileSync(path, full.replace("tail", "fake"), { mode: 0o400 });
+ assert.throws(() => claim.task(), /digest mismatch/);
+ rmSync(path); writeFileSync(path, full, { mode: 0o400 });
  recovery.begin({ sessionId: "session", sessionFile: file, anchor: "anchor" }, root, "direct-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", packet, () => {}, true);
  claim.commit();
  assert.throws(() => recovery.claim(ctx, packet), /already claimed/);
+});
+
+for (const suffix of ["", "x"]) test(`recovered chain enforces the expanded byte limit with ${suffix.length} extra byte`, (t) => {
+ const root = mkdtempSync(join(tmpdir(), "workflow-chain-template-"));
+ t.after(() => rmSync(root, { recursive: true, force: true }));
+ const file = join(root, "session.jsonl"), branchFile = join(root, "branch.json");
+ const script = `
+  import {writeFileSync} from 'node:fs';
+  import {createWorkflowRecovery} from ${JSON.stringify(recoveryUrl)};
+  import {parseWorkflow} from ${JSON.stringify(workflowUrl)};
+  const [root,file,branchFile,id] = JSON.parse(process.env.RECOVERY_CASE);
+  const scope = {sessionFile:file,sessionId:'session',anchor:'anchor'};
+  const branch = [{type:'custom',customType:'subagent-direct-outbox-anchor',id:'anchor'}];
+  const workflow = parseWorkflow({mode:'direct',chain:[{role:'scout',access:'read',name:'First',task:'inspect'},{role:'scout',access:'read',name:'Next',task:'{previous}'.repeat(2048) + ${JSON.stringify(suffix)}}]});
+  const j = createWorkflowRecovery(console.error).begin(scope,root,id,workflow,(customType,data)=>branch.push({type:'custom',customType,data}));
+  const path=root+'/full.md', text='é'.repeat(4096); writeFileSync(path,text,{mode:0o400});
+  j.start(0,'worker'); j.finish(0,true,text,path); writeFileSync(branchFile,JSON.stringify(branch));`;
+ execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, RECOVERY_CASE: JSON.stringify([root,file,branchFile,taskId]) } });
+ const ctx = host(root, file, JSON.parse(readFileSync(branchFile, "utf8"))).ctx;
+ const recovery = createWorkflowRecovery(assert.fail);
+ const [raw] = capturePackets(recovery, ctx);
+ assert.ok(Buffer.byteLength(raw.task) < 22000);
+ const packet = parseWorkflow(raw);
+ const claim = recovery.claim(ctx, packet)!;
+ if (suffix) assert.throws(() => claim.task(), /Expanded chain input exceeds/);
+ else assert.equal(Buffer.byteLength(claim.task()), 16 * 1024 * 1024);
 });

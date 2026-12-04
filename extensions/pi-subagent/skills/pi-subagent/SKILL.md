@@ -14,6 +14,6 @@ Use `delegate_task` from Main when delegation saves work or a separate context i
 - Omit `repositories` unless selecting existing repositories in a multi-repository workspace. Never create a worktree or open a Herdr tab for delegation.
 - After the tool returns a handle, yield or continue independent work. Pi groups ready results into one follow-up. Do not sleep or poll. Use `wait: true` when the caller needs the result inline.
 - Verify each result and its test evidence. Use `continueFrom` with the same Role for a correction after confirmed termination. Open `/subagent` to inspect worker sessions or stop a worker.
-- After an interrupted workflow, run the exact eligible read packets in its recovery message. Inspect any uncertain write before further edits.
+- After a same-host restart, Pi dispatches eligible unstarted reads. Use the grouped result to inspect blocked steps. Inspect any uncertain write before further edits.
 - To cancel a workflow, use `mode: cancel` and its exact `id`. Inspect partial changes before retrying. Release a checkout only after Pi verifies termination.
 - Use `subagent_status` to inspect an old isolated request. An explicit requirement for isolated changes needs a different workflow. Never reinterpret it as permission to edit the shared checkout.

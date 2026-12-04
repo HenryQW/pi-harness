@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { PROFILE_NAMES } from "@henryqw/pi-task-models";
-import { parseRoleName, type RoleName } from "./index.ts";
+import { parseRoleName } from "./index.ts";
 import { Type, type Static } from "typebox";
 import { Check, Errors } from "typebox/value";
 

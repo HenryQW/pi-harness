@@ -18,15 +18,15 @@ Configure the required role profiles with `/task-models`. Pi shows workers in th
 
 Ask a scout to trace a function and report the relevant files. Main uses `delegate_task` to dispatch the work. Use `/subagent` to inspect worker sessions, stop a worker, or review recovery actions. The terminal widget shows each direct worker’s task, model, activity, and measured usage.
 
-Print and JSON sessions receive the direct result in the tool call. Saved interactive and remote control sessions group ready results into one follow-up at a turn boundary. Unsaved sessions receive results inline. Set `wait` to `true` for an inline answer in these sessions.
+Print and JSON sessions receive the direct result in the tool call. Saved interactive and remote control sessions group ready results into one follow-up at a turn boundary. After a restart on the same host, Pi starts eligible reads on the original session branch and returns one workflow result. Unsaved sessions receive results inline. Set `wait` to `true` for an inline answer in these sessions.
 
-Direct workers share 4,096 bytes of inline answer text per request. A short answer appears once. The result links to a private file for each oversized answer. A chain passes the complete answer to its next worker.
+Direct workers share 4,096 bytes of inline answer text per request. A short answer appears once. The result links to a private file for each oversized answer. A chain passes the complete answer to its next worker. A dependent receives a verified file reference when its prerequisite excerpt is incomplete.
 
 Use the `scout`, `reviewer`, `implementer`, `planner`, or `oracle` role. Main can cancel an owned workflow with `mode: "cancel"` and its exact `id`.
 
 The [delegation measurements](./docs/measurement.md) compare parent results and report live worker usage.
 
-Direct writes immediately affect your checkout. The extension holds the checkout until it verifies that the worker and its lease holders stopped. Attach acceptance checks to a writer. A failed check can trigger one correction and another check.
+Direct writes immediately affect your checkout. The extension holds the checkout until it verifies that the worker and its lease holders stopped. Each writer can run up to three acceptance checks within the configured worker timeout. A writer can correct one failed check if the workflow has corrections left. Set `maxCorrections` to zero to disable corrections.
 
 ```json
 {

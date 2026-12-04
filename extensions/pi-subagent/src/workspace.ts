@@ -16,7 +16,7 @@ import { runGit } from "./git-process.ts";
 import { utf8Prefix } from "./ephemeral.ts";
 import { CLEANUP_KINDS, sameIdentity, type AllocationIntent, type ExecutionPolicySnapshot, type TaskAttempt, type WorkspaceIdentity, type WorktreeAllocationIntent } from "./schema.ts";
 import { DeadlineScope, type CoordinatorRuntime, type HostRuntime, type OperationContext } from "./runner.ts";
-import { parseWorkspaceRequest, parseWorkspaceState, sameSet, setFrom, workerTask, WorkspaceActionSchema, type IdentitySet, type WorkspaceAction, type WorkspaceCheck, type WorkspaceEvidence, type WorkspaceRequest, type WorkspaceState } from "./workspace-schema.ts";
+import { parseWorkspaceRequest, parseWorkspaceState, sameSet, workerTask, WorkspaceActionSchema, type IdentitySet, type WorkspaceAction, type WorkspaceCheck, type WorkspaceEvidence, type WorkspaceState } from "./workspace-schema.ts";
 import { resolveWorkspaceScope, workspaceInputPath, type WorkspaceScope } from "./workspace-scope.ts";
 
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");

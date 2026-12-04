@@ -542,6 +542,7 @@ async function nativeEnvironment(run: (agentDir: string) => Promise<void>) {
 		await environment(async (agentDir) => {
 			await writeWorkerRole(agentDir);
 			await writeFile(process.argv[1]!, `import { appendFileSync, writeFileSync } from "node:fs";
+import { corrected, dependentAnswer } from ${JSON.stringify(new URL("./fixtures/prerequisite-answers.ts", import.meta.url).href)};
 const args = process.argv.slice(2);
 const file = args[args.indexOf("--session") + 1];
 const prompt = args.at(-1);
@@ -549,6 +550,9 @@ const id = Math.random().toString(16).slice(2);
 let answer = prompt.includes("large-answer") ? "x".repeat(6000) : prompt.includes("second-step") ? (prompt.includes("first-answer") ? "chain-ok" : "missing-previous") : "first-answer";
 if (prompt.includes("report-budget")) { const { maxTurns, maxMs, maxTokens } = JSON.parse(process.env.PI_SUBAGENT_EXECUTION_BUDGET); answer = JSON.stringify({ maxTurns, maxMs, maxTokens }); }
 if (prompt.includes("Return exactly one JSON object") && !prompt.includes("Declared access: write") && !prompt.includes("return a plain answer")) answer = JSON.stringify({ outcome: prompt.includes("graph-failure") ? "failed" : "succeeded", answer: prompt.includes("graph-dependent") ? (prompt.includes("first-answer") && prompt.includes("<prerequisite-evidence-json>") ? "evidence received" : "missing evidence") : "first-answer" });
+if (prompt.startsWith("Task: establish preliminary")) answer = JSON.stringify({outcome:"succeeded",answer:corrected});
+if (prompt.startsWith("Task: report multiplier")) answer = JSON.stringify({outcome:"succeeded",answer:"2"});
+if (prompt.startsWith("Task: calculate final")) answer = JSON.stringify({outcome:"succeeded",answer:dependentAnswer(prompt)});
 if (prompt.includes("Declared access: write")) answer = prompt.includes("bad-completion") ? "not JSON" : JSON.stringify({ outcome: prompt.includes("failed-completion") ? "failed" : "succeeded", answer: prompt.includes("null-in-answer") ? "result" + String.fromCharCode(0) : "writer done" });
 if (prompt.includes("write-checkout")) writeFileSync("owned.txt", "changed");
 if (prompt.includes("correct-marker") && prompt.includes("Correct the definite acceptance failure") && prompt.includes("marker missing")) writeFileSync("marker.txt", "corrected");
@@ -561,7 +565,8 @@ if (prompt.includes("delay-worker")) await new Promise(resolve => setTimeout(res
 if (prompt.includes("short-delay")) await new Promise(resolve => setTimeout(resolve, 400));
 appendFileSync(file, JSON.stringify({ type: "message", id, parentId: null, message: { role: "user", content: [{ type: "text", text: prompt }] } }) + "\\n");
 appendFileSync(file, JSON.stringify({ type: "message", id: id + "a", parentId: id, message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" } }) + "\\n");
-const usage = { input: 11, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0.02, output: 0.01, cacheRead: 0, cacheWrite: 0, total: 0.03 } };
+const cacheRead = prompt.includes("correct-marker") ? 100 : 0;
+const usage = { input: 11, output: 4, cacheRead, cacheWrite: 0, totalTokens: 15 + cacheRead, cost: { input: 0.02, output: 0.01, cacheRead: 0, cacheWrite: 0, total: 0.03 } };
 console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", usage, content: [{ type: "text", text: answer }], stopReason: "stop" } }));
 console.log(JSON.stringify({ type: "agent_settled", aborted: prompt.includes("bad-protocol") ? null : false }));`);
 			await run(agentDir);
@@ -1185,6 +1190,21 @@ test("native dependency graphs validate before launch and deliver evidence and b
 	});
 });
 
+test("live dependent calculates from the saved correction beyond its excerpt", async () => {
+	await nativeEnvironment(async () => {
+		const app = harness();
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const result = await app.tool.execute("evidence", { tasks: [
+			{ role: "worker", access: "read", name: "Value", task: "establish preliminary and corrected value" },
+			{ role: "worker", access: "read", name: "Multiplier", task: "report multiplier" },
+			{ role: "worker", access: "read", name: "Calculate", task: "calculate final", dependsOn: ["Value", "Multiplier"] },
+		] }, undefined, undefined, app.ctx);
+		try { assert.equal(result.details.entries[2].summary, "Calculated 74", result.content[0].text); }
+		finally { for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true }); }
+	});
+});
+
 test("native graph retains writer admission and continues an unrelated branch after a proved failure", async () => {
 	await nativeEnvironment(async () => {
 		const app = harness({ lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
@@ -1242,7 +1262,7 @@ test("native acceptance runs real checks and retains distinct correction evidenc
 		app.handlers.get("tool_result")!({ toolCallId: "verified" });
 		assert.equal(result.details.entries[0].status, "succeeded");
 		assert.equal(await readFile(join(cwd, "marker.txt"), "utf8"), "corrected");
-		assert.equal(result.details.entries[0].tokens, 30);
+		assert.equal(result.details.entries[0].tokens, 230);
 		assert.equal(result.details.sessions.length, 2);
 		assert.notEqual(result.details.sessions[0].entryId, result.details.sessions[1].entryId);
 		assert.notEqual(result.details.sessions[0].sessionFile, result.details.sessions[1].sessionFile);
@@ -1251,6 +1271,49 @@ test("native acceptance runs real checks and retains distinct correction evidenc
 		assert.deepEqual(journals.at(-1).data.resources.map((resource: any) => resource.entryId), result.details.sessions.map((session: any) => session.entryId));
 		await app.handlers.get("session_start")!({}, app.ctx);
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined);
+		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("a zero correction limit rejects a failed check and releases a proved writer", async (t) => {
+	await nativeEnvironment(async (agentDir) => {
+		await writeFile(join(agentDir, "config", "pi-subagent", "config.json"), JSON.stringify({ maxCorrections: 0 }));
+		const cwd = await realpath(await mkdtemp(join(tmpdir(), "native-no-correction-")));
+		t.after(() => rm(cwd, { recursive: true, force: true }));
+		const app = harness({ cwd });
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", role: "worker", name: "Verify", task: "correct-marker", access: "write", verification: { criteria: "marker exists", checks: [{ executable: process.execPath, args: ["-e", "console.error('marker missing'); process.exit(7)"], timeoutMs: 5000 }] } };
+		await app.handlers.get("tool_call")!({ toolCallId: "zero", toolName: "delegate_task", input: params }, app.ctx);
+		const result = await app.tool.execute("zero", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "zero" });
+		assert.equal(result.details.entries[0].status, "rejected");
+		assert.match(result.content[0].text, /correction limit reached/);
+		assert.equal(result.details.sessions.length, 1);
+		assert.equal(result.details.entries[0].tokens, 115);
+		await assert.rejects(readFile(join(cwd, "marker.txt")), { code: "ENOENT" });
+		assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1).data.release, "proved");
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-check", toolName: "edit", input: {} }, app.ctx), undefined);
+		await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("two writers share the workflow correction allowance", async (t) => {
+	await nativeEnvironment(async () => {
+		const cwd = await realpath(await mkdtemp(join(tmpdir(), "native-shared-correction-")));
+		t.after(() => rm(cwd, { recursive: true, force: true }));
+		const app = harness({ cwd });
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const writer = (name: string, command: string) => ({ name, role: "worker", task: "correct-marker", access: "write", verification: { criteria: "marker check", checks: [{ executable: process.execPath, args: ["-e", command], timeoutMs: 5000 }] } });
+		const params = { mode: "direct", tasks: [writer("First", "if (!require('fs').existsSync('marker.txt')) { console.error('marker missing'); process.exit(7) }"), writer("Second", "process.exit(9)")] };
+		await app.handlers.get("tool_call")!({ toolCallId: "shared", toolName: "delegate_task", input: params }, app.ctx);
+		const result = await app.tool.execute("shared", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "shared" });
+		assert.deepEqual(result.details.entries.map((entry: any) => entry.status), ["succeeded", "rejected"]);
+		assert.match(result.content[0].text, /correction limit reached/);
+		assert.equal(result.details.sessions.length, 3);
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-shared", toolName: "edit", input: {} }, app.ctx), undefined);
 		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 	});
 });
@@ -1386,6 +1449,29 @@ test("uncertain writer termination prevents acceptance launch", { timeout: 30000
 		await assert.rejects(readFile(join(cwd, "ran")), { code: "ENOENT" });
 		assert.equal(result.details.sessions.length, 1);
 		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("writer checks may exceed ten seconds and respect the configured worker deadline", { timeout: 45000 }, async (t) => {
+	await nativeEnvironment(async (agentDir) => {
+		const cwd = await realpath(await mkdtemp(join(tmpdir(), "native-check-deadline-")));
+		t.after(() => rm(cwd, { recursive: true, force: true }));
+		const app = harness({ cwd });
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		for (const allowed of [true, false]) {
+			await writeFile(join(agentDir, "config", "pi-subagent", "config.json"), JSON.stringify({ timeout: { idleMinutes: 0.04, maxMinutes: allowed ? 0.5 : 0.05 } }));
+			const id = `deadline-${allowed}`;
+			const params = { mode: "direct", role: "worker", name: "Verify", task: "work", access: "write", verification: {
+				criteria: "process exits successfully", checks: [{ executable: process.execPath, args: ["-e", "setTimeout(() => {}, 10500)"], timeoutMs: 60000 }],
+			} };
+			await app.handlers.get("tool_call")!({ toolCallId: id, toolName: "delegate_task", input: params }, app.ctx);
+			const result = await app.tool.execute(id, params, undefined, undefined, app.ctx);
+			app.handlers.get("tool_result")!({ toolCallId: id });
+			for (const session of result.details.sessions) t.after(() => rm(dirname(session.sessionFile), { recursive: true, force: true }));
+			assert.equal(result.details.outcome, allowed ? "completed" : "failed", result.content[0].text);
+			if (!allowed) assert.match(result.content[0].text, /Verification timed out/i);
+		}
 	});
 });
 

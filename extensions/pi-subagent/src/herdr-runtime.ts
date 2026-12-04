@@ -10,7 +10,6 @@ import {
 	herdrCommandFailure,
 	startPiAgent,
 	type HerdrClient,
-	type HerdrExecResult,
 } from "@henryqw/pi-herdr";
 import {
 	isCleanCommitted,
@@ -25,7 +24,6 @@ import {
 	type WorkerTabAllocationIntent,
 	type WorkspaceAllocationIntent,
 	type WorkspaceIdentity,
-	type WorktreeAllocationIntent,
 	type WorktreeAllocationPlan,
 } from "./schema.ts";
 import {
