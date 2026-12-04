@@ -43,4 +43,6 @@ Task-model routing defaults were centralized in `DEFAULT_TASK_ASSIGNMENTS` insid
 
 ## Delegate integration
 
-Pi resolves each new `npm:billion-context` delegate through the role's Model Task at the `tool_call` boundary. It writes the selected model and thinking level into the mutable input. Explicit models keep their exact provider identity. Supported explicit thinking levels override profile thinking. Resume calls keep their original route. Delegate routes use available registry models independently of the parent's model scope. Missing or unusable routes block launches. The integration reports configured fallbacks. It does not write delegate configuration or retry launched delegates.
+Pi Subagent owns direct delegation through `delegate_task`. It declares a Model Task for each built-in role. An explicit native task assignment takes priority over an inherited Billion Context role assignment. Direct workers resolve available text models independently of the parent session’s model scope.
+
+The separate Billion Context adapter applies only when that package provides its own delegation tool. It selects a route at the tool-call boundary and preserves the route on resume.
