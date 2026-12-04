@@ -4,6 +4,8 @@ Start locked Node and uv dependency installs when Git creates a worktree in an o
 
 ## Install
 
+Requires Pi 1.8.0 or later in the 1.x series.
+
 ```bash
 pi install npm:@henryqw/pi-deps
 ```

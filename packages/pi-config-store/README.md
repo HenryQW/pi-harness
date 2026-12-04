@@ -4,6 +4,8 @@ Give extension authors one safe home for Pi extension files. A bad user config n
 
 ## Install
 
+Requires Pi 1.8.0 or later in the 1.x series.
+
 ```bash
 npm install @henryqw/pi-config-store
 ```

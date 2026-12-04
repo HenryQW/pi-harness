@@ -33,7 +33,7 @@
     "extensions": ["./extensions/skill-mentions.ts"]
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-tui": "1.8.0"
   }
 }

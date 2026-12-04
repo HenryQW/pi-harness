@@ -6,6 +6,8 @@ Use external context, external skills, and searchable files in Pi without copyin
 
 ## Install
 
+Requires Pi 1.8.0 or later in the 1.x series.
+
 ```bash
 pi install npm:@henryqw/pi-add-dir
 ```

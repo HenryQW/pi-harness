@@ -4,6 +4,8 @@ Approve 1Password requests on the Mac in front of you while Pi runs on another c
 
 ## Install
 
+Requires Pi 1.8.0 or later in the 1.x series.
+
 ```bash
 pi install npm:@henryqw/pi-1password
 ```

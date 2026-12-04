@@ -4,6 +4,8 @@ Delegate bounded tasks to Pi workers. Direct tasks share your checkout. Isolated
 
 ## Install
 
+Requires Pi 1.8.0 or later in the 1.x series.
+
 ```sh
 pi install npm:@henryqw/pi-subagent
 ```

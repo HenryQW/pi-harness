@@ -4,6 +4,8 @@ Get [Bark](https://bark.day.app) push notifications when Pi finishes, fails, or 
 
 ## Install
 
+Requires Pi 1.8.0 or later in the 1.x series.
+
 ```bash
 pi install npm:@henryqw/pi-bark
 ```

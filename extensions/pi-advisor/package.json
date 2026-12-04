@@ -1,6 +1,6 @@
 {
   "name": "@henryqw/pi-advisor",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "Opt-in second-model review of each Pi agent run after it settles, with graded notes and one blocker follow-up.",
   "keywords": [
     "pi-package",
@@ -25,7 +25,7 @@
     "pack:check": "npm pack --dry-run"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.5.0"
+    "@earendil-works/pi-coding-agent": "^1.8.0"
   },
   "dependencies": {
     "@henryqw/pi-task-models": "^11.0.0"
@@ -47,6 +47,6 @@
     ]
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.7.0"
+    "@earendil-works/pi-coding-agent": "1.8.0"
   }
 }

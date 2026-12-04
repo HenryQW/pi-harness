@@ -10,7 +10,7 @@ Configure shared Task Profiles for `fast`, `balanced`, `frontier`, `ultra`, and 
 pi install npm:@henryqw/pi-task-models
 ```
 
-Requires Pi 1.5.0 or later in the 1.x series. Update installed consumer packages before you assign `ultra`. Older consumers can ignore the assignment and use their default profile.
+Requires Pi 1.8.0 or later in the 1.x series. Update installed consumer packages before you assign `ultra`. Older consumers can ignore the assignment and use their default profile.
 
 ## Works with
 

@@ -4,6 +4,8 @@ Give the agent one goal, and Pi continues the work after each stop. The loop end
 
 ## Install
 
+Requires Pi 1.8.0 or later in the 1.x series.
+
 ```bash
 pi install npm:@henryqw/pi-goal
 ```
