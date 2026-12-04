@@ -4,6 +4,8 @@ Return to the latest user prompt on the current branch, without later conversati
 
 ## Install
 
+Requires Pi 1.8.0 or later in the 1.x series.
+
 ```bash
 pi install npm:@henryqw/pi-undo
 ```

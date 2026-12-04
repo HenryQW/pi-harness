@@ -8,7 +8,7 @@ Select a Magpie model with `/magpie-model`. See its route and the serving accoun
 pi install npm:@henryqw/pi-magpie
 ```
 
-Requires Pi 1.5.0 or later. Keep the selected Magpie gateway running. For a local gateway, install Magpie and make `magpie` available on your path. For a remote gateway, configure its address and key in the Pi model registry.
+Requires Pi 1.8.0 or later. Keep the selected Magpie gateway running. For a local gateway, install Magpie and make `magpie` available on your path. For a remote gateway, configure its address and key in the Pi model registry.
 
 ## Use
 

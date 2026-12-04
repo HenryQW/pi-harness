@@ -6,7 +6,7 @@ Keep footer identity, model usage, agent-work time, and extension status visible
 
 ## Install
 
-This package requires Pi 1.5.0 or later in the 1.x series.
+This package requires Pi 1.8.0 or later in the 1.x series.
 
 ```bash
 pi install npm:@henryqw/pi-footer

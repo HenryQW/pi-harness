@@ -6,6 +6,8 @@ Keep worktree reminders above the Pi editor across sessions.
 
 ## Install
 
+Requires Pi 1.8.0 or later in the 1.x series.
+
 ```bash
 pi install npm:@henryqw/pi-notes
 ```
