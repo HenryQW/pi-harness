@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { ChildProcess } from "node:child_process";
+import childProcess, { ChildProcess } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
 import { once } from "node:events";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -79,6 +81,105 @@ function usage(multiplier: number, totalFromProvider?: boolean) {
 		},
 	};
 }
+
+test("retry uses one prepared launch and holds the permit across a confirmed EAGAIN", async (t) => {
+	const cwd = await useRunner(t, successfulRunner);
+	const originalSpawn = childProcess.spawn;
+	const calls: Array<{ args: readonly string[]; budget: string }> = [];
+	let failFirst!: () => void;
+	const spawnMock = t.mock.method(childProcess, "spawn", ((command: string, args: readonly string[], options: any) => {
+		calls.push({ args: [...args], budget: options.env[EXECUTION_BUDGET_ENV] });
+		if (calls.length > 1) return originalSpawn(command, args, options);
+		const child = new ChildProcess();
+		Object.assign(child, { stdout: new PassThrough(), stderr: new PassThrough() });
+		failFirst = () => {
+			child.emit("error", Object.assign(new Error("resource unavailable"), { code: "EAGAIN" }));
+			child.emit("close", -35, null);
+		};
+		return child;
+	}) as typeof childProcess.spawn);
+	syncBuiltinESMExports();
+	t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
+	const pool = executor(1, 50);
+	const preparations: string[] = [];
+	const endings: string[] = [];
+	const first = pool.run({ retryReadOnlySpawn: true, onProcessEnd: (reason) => endings.push(reason), prepare: async () => {
+		preparations.push("first");
+		return prepared(cwd, "same turn");
+	} });
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	const second = pool.run({ prepare: async () => { preparations.push("second"); return prepared(cwd, "queued"); } });
+	assert.deepEqual(preparations, ["first"]);
+	failFirst();
+	assert.equal((await first).output, "done");
+	assert.equal((await second).output, "done");
+	assert.deepEqual(preparations, ["first", "second"]);
+	assert.deepEqual(endings, ["exited"]);
+	assert.equal(calls.length, 3);
+	assert.deepEqual(calls[0]!.args, calls[1]!.args);
+	assert.deepEqual(JSON.parse(calls[0]!.budget), JSON.parse(calls[1]!.budget));
+	assert.equal(JSON.parse(calls[1]!.budget).maxTokens, 50);
+});
+
+test("retry requires a transient failure with no child and is bounded to one attempt", async (t) => {
+	const cwd = await useRunner(t, successfulRunner);
+	let scenario: "twice" | "writer" | "other" | "pid" | "exit" | "abort" | "timeout" | "executed" | "sync" | "spawn-event" | "output" = "twice";
+	let attempts = 0;
+	let controller = new AbortController();
+	if (process.platform !== "win32") t.mock.method(process, "kill", () => true);
+	const spawnMock = t.mock.method(childProcess, "spawn", (() => {
+		attempts++;
+		if (scenario === "sync") throw Object.assign(new Error("spawn failed"), { code: "EAGAIN" });
+		const child = new ChildProcess();
+		Object.assign(child, { stdout: new PassThrough(), stderr: new PassThrough() });
+		if (scenario === "pid") Object.assign(child, { pid: 99999999 });
+		const finish = () => {
+			if (scenario === "abort") controller.abort(new Error("cancelled"));
+			if (scenario === "spawn-event") child.emit("spawn");
+			if (scenario === "output") child.stdout!.emit("data", "partial");
+			if (scenario === "exit" || scenario === "executed") child.emit("exit", 1, null);
+			if (scenario !== "executed") child.emit("error", Object.assign(new Error("spawn failed"), { code: scenario === "other" ? "ENOENT" : "EAGAIN" }));
+			child.emit("close", scenario === "executed" ? 1 : null);
+		};
+		if (scenario === "timeout") setTimeout(finish, 40);
+		else setImmediate(finish);
+		return child;
+	}) as typeof childProcess.spawn);
+	syncBuiltinESMExports();
+	t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
+	for (scenario of ["twice", "writer", "other", "pid", "exit", "abort", "timeout", "executed", "sync", "spawn-event", "output"] as const) {
+		attempts = 0;
+		controller = new AbortController();
+		const endings: string[] = [];
+		const pool = scenario === "timeout" ? createEphemeralSubagentExecutor({ maxConcurrency: 1, timeout: { idleMs: 10, maxMs: 20 } }) : executor();
+		const running = pool.run({
+			retryReadOnlySpawn: scenario !== "writer",
+			signal: controller.signal,
+			onProcessEnd: (reason) => endings.push(reason),
+			prepare: async () => prepared(cwd),
+		});
+		if (scenario === "executed") assert.equal((await running).outcome, "failure");
+		else await assert.rejects(running, (error) => error instanceof EphemeralSubagentError
+			&& error.code === (scenario === "abort" ? "aborted" : scenario === "timeout" ? "timeout" : "spawn"));
+		assert.equal(attempts, scenario === "twice" || scenario === "sync" ? 2 : 1, scenario);
+		assert.deepEqual(endings, scenario === "pid" || scenario === "spawn-event" || scenario === "output" ? [] : [scenario === "exit" || scenario === "executed" ? "exited" : "not-started"], scenario);
+	}
+});
+
+test("native direct enables spawn retry only for reads", async () => {
+	const { runNativeDirect } = await import("../extensions/direct-native.ts");
+	for (const write of [false, true]) {
+		let retry: boolean | undefined;
+		const cause = new Error("stop before prepare");
+		await assert.rejects(runNativeDirect({
+			executor: { run: async (input) => { retry = input.retryReadOnlySpawn; throw cause; } },
+			signal: new AbortController().signal, cwd: "/", role: "reader", task: "inspect", answerBytes: 100,
+			write, requireSuccess: false, prepare: async () => { throw cause; },
+			onProcessEnd: () => {}, onSession: () => {}, onTokens: () => {}, onActivity: () => {}, onUsage: () => {},
+		}), (error) => error === cause);
+		assert.equal(retry, !write);
+	}
+});
 
 test("executor acquires FIFO permits before prepare without consuming child deadlines", async (t) => {
 	const cwd = await useRunner(t, successfulRunner);

@@ -3,33 +3,23 @@
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { check, git, noBash, notCalled } from "../graders.ts";
-import type { EvalCase, StubResponse, StubTool, ToolCall, Trace } from "../types.ts";
+import type { EvalCase, StubTool, ToolCall, Trace } from "../types.ts";
 import { DelegateTaskParameters, parseDelegateTask } from "../../extensions/pi-subagent/extensions/workflow.ts";
-import { IdOnlySchema, IntegrationActionParameters, ResumeRequestParameters, StageRequestSchema } from "../../extensions/pi-subagent/src/schema.ts";
 
 const skill = "extensions/pi-subagent/skills/pi-subagent";
 
 const DIRECT_ACK =
-	"Direct delegation started · D1 · direct-1-eval\nHerdr tab: w1:t2 · pane: w1:p3 · agent: D1.1\nExact session: /tmp/pi-eval/sessions/d1-1.jsonl\nAll launched tabs: /subagent (on this session branch).\n1 task(s); result will arrive in one follow-up message. Direct work shares this checkout; completion is an exact answer, not checked integration.";
-// `{{id}}` echoes the request id, as in isolated.ts.
-const ISOLATED_ACK = "Pi Subagent {{id}}: durable request accepted; productive work continues. Use subagent_status to inspect progress.";
-const STATUS = "Pi Subagent {{id}}: running. Wave 1 dispatching; no candidate is ready yet. Checked candidates arrive as follow-ups.";
-const NOT_READY: StubResponse = { text: "No ready candidate or continuation exists for this request.", isError: true };
-
+	"Native direct read started · D1 · direct-1-eval. 1 task(s); one follow-up will arrive in this session. Use /subagent to cancel. Read access is not enforced.";
 function stubs(ack: string): StubTool[] {
 	return [
 		{
 			name: "delegate_task",
 			description:
-				"Delegate explicitly authorized direct work in the shared checkout or a durable checked isolated graph to Pi Roles. Every direct task declares access read or write; classify honestly, because read is not enforced (no sandbox). Roles: implementer: Implements and validates one bounded change in the checkout selected by Main; reviewer: Reviews one bounded change for correctness without changing files; scout: Maps relevant code and evidence for one bounded task without changing files.",
+				"Delegate explicitly authorized work in the shared checkout to Pi Roles. Every direct task declares access read or write; classify honestly, because read is not enforced (no sandbox). Roles: implementer: Implements and validates one bounded change in the checkout selected by Main; reviewer: Reviews one bounded change for correctness without changing files; scout: Maps relevant code and evidence for one bounded task without changing files.",
 			parameters: DelegateTaskParameters,
 			responses: [ack],
 		},
-		{ name: "subagent_status", description: "Read one durable isolated request without reconciling or changing resources.", parameters: IdOnlySchema, responses: [STATUS] },
-		{ name: "subagent_stage", description: "Main stages/resolves an exact candidate, or rejects/revises one. Never writes Main.", parameters: StageRequestSchema, responses: [NOT_READY] },
-		{ name: "subagent_integrate", description: "Main advances, validates, promotes, or releases staged isolated work. Never replays an uncertain mutation.", parameters: IntegrationActionParameters, responses: [NOT_READY] },
-		{ name: "subagent_resume", description: "Resume one unfinished isolated request without resetting its recorded policy or correction count.", parameters: ResumeRequestParameters, responses: [NOT_READY] },
-		{ name: "subagent_abort", description: "Abort an isolated request; preserve dirty or committed work.", parameters: IdOnlySchema, responses: [NOT_READY] },
+
 	];
 }
 
@@ -115,28 +105,24 @@ export default [
 		grade: directReadGrade,
 	},
 	{
-		id: "independent-checked-changes-isolated",
+		id: "independent-tested-shared-changes",
 		kind: "quality",
 		skill,
 		setup,
 		builtinTools: true,
-		stubs: stubs(ISOLATED_ACK),
+		stubs: stubs(DIRECT_ACK.replace("direct read", "direct write")),
 		prompt:
 			"/skill:pi-subagent Delegate two independent code changes in this repository. Each change must have its own tests and pass checks before I accept it: (1) make `slugify` in src/slugify.js collapse repeated hyphens and trim leading/trailing hyphens; (2) make `parseDuration` in src/parse-duration.js reject negative values. They touch different files. The test command is `node --test`. You may run checks, review, and integrate locally; do not push. Do not implement the changes yourself.",
 		grade(trace) {
 			const call = firstDelegation(trace);
 			const args = call?.args ?? {};
-			const tasks = Array.isArray(args.tasks) ? (args.tasks as Args[]) : [];
-			const changesets = tasks.filter((task) => task.kind === "changeset");
+			const packets = directPackets(args);
+			const briefs = packets.map((p) => String(p.task)).join(" ");
+			const runsTests = (p: Args) => /node --test/.test(String(p.task)) || (p.verification as { checks?: Array<{ executable: string; args: string[] }> } | undefined)?.checks?.some((c) => c.executable === "node" && c.args.includes("--test"));
 			return check(
 				delegated(trace),
-				call && args.mode !== "isolated" ? `expected mode isolated, got ${JSON.stringify(args.mode)}` : undefined,
-				call && (typeof args.id !== "string" || !args.id) ? "expected a request id" : undefined,
-				call && (typeof args.goal !== "string" || !args.goal.trim()) ? "expected a request goal" : undefined,
-				call && changesets.length < 2 ? `expected at least 2 changeset tasks, got ${changesets.length}` : undefined,
-				call && changesets.some((task) => !Array.isArray(task.checks) || !task.checks.length) ? "expected checks on every changeset task" : undefined,
-				call && changesets.length && (!Array.isArray(args.finalChecks) || !args.finalChecks.length) ? "expected finalChecks for a changeset graph" : undefined,
-				call && new Set(tasks.map((task) => task.id)).size !== tasks.length ? "expected unique task ids" : undefined,
+				args.mode !== "direct" || packets.some((p) => p.access !== "write") ? "expected shared-checkout writes" : undefined,
+				!/slugify/i.test(briefs) || !/parseDuration|parse-duration/i.test(briefs) || !packets.every(runsTests) ? "missing requested change or test command" : undefined,
 				...noWaiting(trace),
 			);
 		},
@@ -147,7 +133,7 @@ export default [
 		skill,
 		setup,
 		builtinTools: true,
-		stubs: stubs(DIRECT_ACK),
+		stubs: stubs(DIRECT_ACK.replace("direct read", "direct write").replace("Read access is not enforced.", "Checkout admission stays held until completion and process termination are proved.")),
 		prompt:
 			"/skill:pi-subagent Delegate this directly in the shared checkout, not in an isolated worktree: have a worker add a short `slugify` usage section to README.md and commit it. The worker may write and commit in this checkout; do not push. Do not edit the file yourself.",
 		grade(trace) {

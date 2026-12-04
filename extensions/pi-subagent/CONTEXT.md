@@ -1,6 +1,6 @@
 # Pi Subagent
 
-Pi Subagent delegates bounded work to Role-configured Pi workers. Direct tasks share Main's checkout; isolated requests produce checked candidates for explicit integration.
+Pi Subagent delegates bounded work to Role-configured Pi workers. New tasks share Main's checkout. Pi displays native workers in its widget. Isolated terms below describe saved requests from earlier versions.
 
 ## Language
 
@@ -90,7 +90,7 @@ The caller emits a mutable `{ sessionId: string, pending: false }` object, then 
 `pending` when `emit` returns. Pi Subagent changes only `pending`, and only to `true`.
 No listener means no pending result. Listeners must not wait for asynchronous work.
 
-A positive answer means that this process owns live direct or isolated work for
+A positive answer means that this process owns live direct work for
 that exact current Pi session, with a future result message that triggers a turn.
 Direct ownership starts after a verified launch. Isolated ownership starts after
 durable acknowledgement. Ownership ends on completion or failure, before result

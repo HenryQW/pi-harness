@@ -32,6 +32,7 @@ export interface DirectTask {
 	cost?: number;
 	/** Recorded workers by original index; empty for legacy records. */
 	workers: readonly DirectDisplay[];
+	sessions?: readonly { entryId: string; sessionFile: string; turn: string; display?: DirectDisplay; cost?: number }[];
 	tabs: readonly { entryId: string; name: string; tabId: string; paneId: string; sessionFile: string; display?: DirectDisplay; cost?: number }[];
 }
 const costSuffix = (cost: number | undefined) => compactCost(cost) === undefined ? "" : ` · ${compactCost(cost)}`;
@@ -89,7 +90,7 @@ export interface SubagentCommandAdapter {
 	prune(cwd: string, items: readonly PruneItem[], allowIgnored: boolean, force: boolean, current: () => boolean, progress?: PruneProgress): Promise<CleanupReport>;
 	/** Read-only Role catalog report with routes and per-file load errors. */
 	roles(ctx: ExtensionContext): RolesReport;
-	inspectInTab(root: string, requestId: string, ctx: ExtensionContext, current: () => boolean): Promise<{ ref: string; tabId: string; name: string; sessionFile: string }>;
+	inspect(root: string, requestId: string, ctx: ExtensionContext, current: () => boolean): Promise<string>;
 	canFollowup(root: string, requestId: string, taskId: string): boolean;
 	enqueue(root: string, requestId: string, taskId: string, text: string, current: () => boolean): string;
 	drain(root: string, requestId: string, taskId: string, current: () => boolean): readonly string[];
@@ -284,7 +285,7 @@ function discardReview(plan: DiscardPlan): { report: Report; shown: DiscardPlan[
 function directReport(task: DirectTask): Report {
 	const [first] = task.workers;
 	const missing = first ? first.workers - task.workers.length : 0;
-	const untabbed = task.workers.filter((worker) => !task.tabs.some((tab) => tab.display?.worker === worker.worker));
+	const untabbed = task.workers.filter((worker) => !task.tabs.some((tab) => tab.display?.worker === worker.worker) && !task.sessions?.some((session) => session.display?.worker === worker.worker));
 	return { tone: statusTone(task.status), title: `Direct workflow ${directLabel(task)} · ${task.status}${costSuffix(task.cost)}`, sections: [
 		{ rows: [{ label: "ID", value: task.id, code: true }, ...(task.recovery ? [{ label: "recovery", value: clean(task.recovery, 4000), tone: "warning" as const }] : [])] },
 		...(task.admission ? [{ heading: "Checkout protection", rows: [
@@ -292,6 +293,11 @@ function directReport(task: DirectTask): Report {
 			{ label: "complete checkout set", value: task.admission.checkouts.join("\n"), code: true },
 			{ label: "saved effect evidence", value: task.admission.evidence, code: true },
 		] }] : []),
+		...(task.sessions ?? []).map((session): Section => ({ heading: session.display ? workerLabel(session.display) : session.entryId, rows: [
+			{ label: "task", value: session.entryId, code: true }, { label: "session", value: session.sessionFile, code: true },
+			{ label: "turn", value: session.turn, code: true },
+			...(compactCost(session.cost) === undefined ? [] : [{ label: "cost", value: compactCost(session.cost)! }]),
+		] })),
 		...task.tabs.map((tab): Section => ({ heading: tab.display ? workerLabel(tab.display) : tab.name, rows: [
 			...([["task", tab.entryId], ["agent", tab.name], ["tab", tab.tabId], ["pane", tab.paneId], ["session", tab.sessionFile]] as const).map(([label, value]) => ({ label, value, code: true })),
 			...(compactCost(tab.cost) === undefined ? [] : [{ label: "cost", value: compactCost(tab.cost)! }]),
@@ -850,12 +856,12 @@ export function registerSubagentCommand(pi: ExtensionAPI, adapter: SubagentComma
 					const { task } = selected;
 					const label = clean(directLabel(task));
 					deliver(ctx, directReport(task));
-					const stoppable = task.tabs.filter((tab) => task.stoppable?.includes(tab.entryId));
+					const stoppable = [...task.tabs, ...(task.sessions ?? [])].filter((worker) => task.stoppable?.includes(worker.entryId));
 					if (task.canClose || stoppable.length || task.admission?.canRecover) {
 						const action = await choose<{ kind: "close" | "back" | "recover" } | { kind: "stop"; entryId: string }>(ctx, `Direct · ${label}`, [
 							...(task.canClose ? [{ label: "Close/cancel-and-release ALL owned workers in this workflow (preserve files and commits)", value: { kind: "close" as const } }] : []),
 							...(task.admission?.canRecover && adapter.recoverDirect ? [{ label: "Review recovered checkout protection", value: { kind: "recover" as const } }] : []),
-							...stoppable.map((tab) => ({ label: `Stop this worker: ${tab.display ? workerLabel(tab.display) : tab.name} (other workers continue)`, value: { kind: "stop" as const, entryId: tab.entryId } })),
+							...stoppable.map((tab) => ({ label: `Stop this worker: ${tab.display ? workerLabel(tab.display) : ("name" in tab ? tab.name : tab.entryId)} (other workers continue)`, value: { kind: "stop" as const, entryId: tab.entryId } })),
 							{ label: "Back / refresh", value: { kind: "back" as const } },
 						]);
 						if (!valid()) return;
@@ -900,9 +906,8 @@ export function registerSubagentCommand(pi: ExtensionAPI, adapter: SubagentComma
 					}
 					if (action === "inspect") {
 						try {
-							const tab = await adapter.inspectInTab(root, request.id, ctx, current);
-							if (valid()) deliver(ctx, { tone: "success", title: `Status inspection ${tab.ref} started`, sections: [{ rows: [
-								{ label: "tab", value: tab.tabId, code: true }, { label: "agent", value: tab.name, code: true }, { label: "session", value: tab.sessionFile, code: true }] }] });
+							const status = await adapter.inspect(root, request.id, ctx, current);
+							if (valid()) deliver(ctx, textReport("info", status, `Status · ${request.id}`));
 						}
 						catch (error) { if (valid()) ctx.ui.notify(`Inspection failed: ${errorText(error)}`, "error"); }
 						continue;

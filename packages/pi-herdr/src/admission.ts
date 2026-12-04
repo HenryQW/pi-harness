@@ -94,7 +94,7 @@ function createAdmission() {
 			return { block: true, reason: "Command ownership recovery failed; writes are blocked. Inspect /commands." };
 		}
 		if (calls.get(event.toolCallId) !== call) {
-			return { block: true, reason: `Call ${event.toolCallId} already settled; use mode: isolated to keep Main free.` };
+			return { block: true, reason: `Call ${event.toolCallId} already settled.` };
 		}
 		const owner = keys.map((key) => ownerByCheckout.get(key) ?? [...durable].find(([, checkouts]) => checkouts.includes(key))?.[0]).find(Boolean);
 		const main = direct ? [...calls].find(([, active]) => !active.direct && active.keys?.some((key) => keys.includes(key)))?.[0] : undefined;
@@ -102,7 +102,7 @@ function createAdmission() {
 			release(event.toolCallId);
 			return {
 				block: true,
-				reason: `Checkout set ${keys.join(", ")} has ${owner ? `an admitted direct writer (${owner})` : `a Main potentially-writing call in flight (${main})`}; retry after it stops, or use mode: isolated to keep Main free.`,
+				reason: `Checkout set ${keys.join(", ")} has ${owner ? `an admitted direct writer (${owner})` : `a Main potentially-writing call in flight (${main})`}; retry after it stops.`,
 			};
 		}
 		call.keys = keys;

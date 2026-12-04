@@ -12,7 +12,7 @@ export function workerOutputForMain(text: string): string {
 	return `${WORKER_OUTPUT_HEADER}\n${neutralized}`;
 }
 
-export type WorkflowTransportStatus = "pending" | "running" | "succeeded" | "rejected" | "skipped";
+export type WorkflowTransportStatus = "pending" | "running" | "succeeded" | "rejected" | "blocked" | "skipped";
 
 /** `assistantOutput` is read for running/succeeded entries; `failure` and optional `partialOutput` for rejected ones. */
 export type WorkflowTransportEntry = {
@@ -77,6 +77,7 @@ function statusCounts(entries: readonly WorkflowTransportEntry[]): string[] {
 	return [
 		...(count("rejected") ? [`${count("rejected")} failed`] : []),
 		...(count("succeeded") ? [`${count("succeeded")} completed`] : []),
+		...(count("blocked") ? [`${count("blocked")} blocked`] : []),
 		...(count("skipped") ? [`${count("skipped")} skipped`] : []),
 	];
 }
@@ -122,6 +123,7 @@ export const ENTRY_STATUS_PRESENTATION = {
 	running: { glyph: "◌", fallback: "working" },
 	succeeded: { glyph: "✓", fallback: "completed" },
 	rejected: { glyph: "✗", fallback: "failed" },
+	blocked: { glyph: "–", fallback: "blocked" },
 	skipped: { glyph: "–", fallback: "skipped" },
 } as const satisfies Record<WorkflowTransportStatus, WorkflowEntryStatusPresentation>;
 
@@ -149,7 +151,7 @@ function checkoutLines(note: CheckoutNote): string[] {
 }
 
 function sourceFor(entry: WorkflowTransportEntry): string | undefined {
-	if (entry.status === "rejected") {
+	if (entry.status === "rejected" || entry.status === "blocked") {
 		return entry.partialOutput ? `${entry.failure}\nPartial output before failure (incomplete; not a success):\n${entry.partialOutput}` : entry.failure;
 	}
 	if (entry.status === "succeeded") return entry.assistantOutput;
@@ -160,7 +162,7 @@ function evidenceFor(entry: WorkflowTransportEntry, position: number, total: num
 	if (!source || source === displaySummary(source)) return;
 	const [preview, remainder] = splitEvidence(source);
 	return {
-		heading: `- [${position}/${total}] ${entry.name} · ${entry.role} · ${entry.status === "rejected" ? "failure" : "result"}:`,
+		heading: `- [${position}/${total}] ${entry.name} · ${entry.role} · ${entry.status === "rejected" || entry.status === "blocked" ? "failure" : "result"}:`,
 		preview,
 		remainder,
 	};
@@ -171,7 +173,7 @@ export function formatWorkflowResult(mode: WorkflowMode, entries: readonly Workf
 	if (ordered.some(({ status }) => status === "pending" || status === "running")) {
 		throw new TypeError("Final workflow transport requires terminal entry states.");
 	}
-	const failed = ordered.some(({ status }) => status === "rejected");
+	const failed = ordered.some(({ status }) => status !== "succeeded");
 	const positioned = ordered.map((entry, index) => ({ entry, position: index + 1 }));
 	const evidence = positioned.flatMap(({ entry, position }) => {
 		const value = evidenceFor(entry, position, ordered.length);

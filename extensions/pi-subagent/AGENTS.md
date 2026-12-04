@@ -6,7 +6,7 @@ Follow [ADR 022](../../docs/adr/022-retire-pi-subagent-and-pi-cron.md). The [orc
 
 - Define related names, limits, and statuses once as typed readonly values; derive schemas and display forms rather than duplicating literals. Use Pi's effective registries for Skills, models, and tools, not package catalogs.
 - `createRoleLaunch` owns launch policy: Role resources, route, trust, environment, and Pi arguments. The Ephemeral Executor receives a prepared launch and owns only execution mechanics.
-- `delegate_task` owns flat single, parallel, and chain delegation. Library callers own durable state, checks, review, integration, retry, and cleanup policy.
+- `delegate_task` owns single tasks, parallel tasks, named prerequisites, and chains. The extension records delivery and recovery state and enforces declared acceptance checks.
 
 ## Launches
 
@@ -14,8 +14,8 @@ Follow [ADR 022](../../docs/adr/022-retire-pi-subagent-and-pi-cron.md). The [orc
 - Route precedence is call `modelClass` > Role `modelClass` > configured Model Task assignment/default. Main uses `extensions/model-class-policy.ts` for explicit classes; direct `model` replaces only the route model, not its thinking level. Apply the same policy in every delegation tool.
 - Fail before launch on malformed config or unavailable explicitly requested resources, naming the missing value and provider. Launch only through active Pi; no standalone discovery or fallback runtime.
 - Disable ambient child extensions and Skills. An explicitly selected Role or caller extension activates all its registered tools and Pi-discovered Skills, alongside named Role Skills. Exclude Main-only delegation/orchestration tools, and verify explicit tool names against the final registry.
-- Keep `delegate_task` mode explicit. Direct mode runs explicitly authorized bounded single, parallel, and chain tasks with the Role's declared resources in the shared checkout, including writes and commits without rollback or checked integration. Each direct task declares `access`; any `write` task makes a write request, and Roles never classify writes. Write-request completion requires an explicit succeeded outcome; failure, blocked work, or malformed completion retains admission. Checked changesets require isolated task graphs; neither mode may silently fall back to the other.
-- Keep Roles capability-focused; requests own isolation. pi-subagent owns checked validation, judgment, integration, recovery, and cleanup while library exports remain reusable mechanisms.
+- Keep `delegate_task` mode explicit. Direct mode runs explicitly authorized bounded single, parallel, and chain tasks with the Role's declared resources in the shared checkout, including writes and commits without rollback or checked integration. Each direct task declares `access`; any `write` task makes a write request, and Roles never classify writes. Write-request completion requires an explicit succeeded outcome; failure, blocked work, or malformed completion retains admission. New requests never allocate worktrees or Herdr tabs. Preserve inspection and guarded cleanup for historical isolated work.
+- Roles define worker capabilities. Requests specify prerequisites, access, and acceptance checks.
 
 ## Executor and evidence
 
@@ -26,7 +26,7 @@ Follow [ADR 022](../../docs/adr/022-retire-pi-subagent-and-pi-cron.md). The [orc
 
 ## Results and validation
 
-- Keep discriminated outcome/status unions exhaustive. Tie asynchronous follow-up delivery to the launching session generation: suppress stale results after replacement or shutdown, retaining exact direct tab identities and isolated work for recovery.
+- Keep discriminated outcome/status unions exhaustive. Deliver background results only on the originating session branch. A saved result receipt covers every workflow in its batch. Preserve worker identity and termination evidence across reloads.
 - Do not introduce a whole-request productive deadline; child, I/O, status, termination, and cleanup safety bounds remain local.
 - Update compact UI state on events; rendering reads memory only. Bound visible text while preserving structured identity, status, usage, and recovery details.
 - Test policy at its owning layer: parsing/planning directly, executor protocol in `ephemeral.test.ts`, direct delegation in `subagent.test.ts`, checked orchestration in isolated runner/runtime suites, and worktree/evidence mechanics in their focused suites. Prove performance invariants with operation counts or forbidden-operation assertions, not timing thresholds.

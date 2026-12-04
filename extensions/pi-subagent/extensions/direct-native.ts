@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { PreparedRoleLaunch } from "@henryqw/pi-subagent";
 import { exactDirectAnswer, directTaskReader } from "../dist/direct-herdr.js";
 import { materializeTransientLaunch } from "../dist/launch-runtime.js";
-import { EphemeralSubagentError, utf8Prefix, type EphemeralSubagentExecutor } from "../dist/ephemeral.js";
+import { EphemeralSubagentError, utf8Prefix, type EphemeralSubagentExecutor, type EphemeralSubagentActivityEvent } from "../dist/ephemeral.js";
 import { PI_SUBAGENT_PROCESS_LEASE, processLeaseIdentity, type ProcessLeaseIdentity } from "../dist/process-lease.js";
 
 export type NativeSession = { sessionFile: string; leasePath: string; leaseIdentity: ProcessLeaseIdentity; turn: string; cwd: string; role: string };
@@ -24,13 +24,15 @@ export async function runNativeDirect(input: {
 	prepare: () => Promise<PreparedRoleLaunch>;
 	source?: NativeSession;
 	onSession: (session: NativeSession) => void;
+	onTokens: (tokens: number) => void;
+	onActivity: (event: EphemeralSubagentActivityEvent) => void;
 	onUsage: (usage: { totalTokens: number; cost: { total: number } }) => void;
 }): Promise<{ text: string; inline: string; answerFile?: string }> {
 	let transient: Awaited<ReturnType<typeof materializeTransientLaunch>> | undefined;
 	let session!: NativeSession;
 	let prompt = "";
 	try {
-		const result = await input.executor.run({ signal: input.signal, onProcessEnd: input.onProcessEnd, prepare: async () => {
+		const result = await input.executor.run({ signal: input.signal, retryReadOnlySpawn: !input.write, onProcessEnd: input.onProcessEnd, onTokens: input.onTokens, onActivity: input.onActivity, prepare: async () => {
 			const prepared = await input.prepare();
 			input.signal.throwIfAborted();
 			const directory = input.source ? dirname(input.source.sessionFile) : await mkdtemp(join(tmpdir(), "pi-subagent-native-"));

@@ -1,7 +1,7 @@
 {
   "name": "@henryqw/pi-subagent",
-  "version": "30.1.0",
-  "description": "Delegate bounded direct work or durable checked isolated task graphs to Pi roles.",
+  "version": "31.0.0",
+  "description": "Run bounded Pi workers in the current checkout and see their progress in a native widget.",
   "keywords": [
     "pi-package",
     "pi",

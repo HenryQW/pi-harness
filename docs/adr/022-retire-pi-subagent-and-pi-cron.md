@@ -10,3 +10,14 @@ At retirement, direct delegation moved to `npm:billion-context` and `acp_delegat
 ## Restore Pi Subagent
 
 On 2026-12-04, Pi Subagent returned to `extensions/` for development and measurement. Version 30 restores the public package and installer entry. Pi uses `delegate_task` for native workers. Older registry versions retain their retirement warnings. Pi Cron remains archived.
+
+Version 31 starts native Pi workers in existing checkouts and displays them in the Pi widget. A request containing writes holds checkout admission. Each writer runs alone within its request. Readers with satisfied prerequisites can run together. Saved isolated requests remain available for inspection.
+
+## Automate native workflows
+
+| Decision | Reason |
+| --- | --- |
+| Group ready background results on the originating session branch. | Main can act on several results in one turn. |
+| Dispatch named tasks when their prerequisites succeed. | Independent readers can finish while another task waits for evidence. |
+| Permit one correction after a definite failed check. | A second failure returns evidence to Main and ends the correction loop. |
+| Recover eligible reads after a same-host restart. | A persisted claim prevents duplicate launches. An uncertain writer might already have edited the checkout. |

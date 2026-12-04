@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, copyFile, mkdir, readFile, mkdtemp, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { exactDirectAnswer } from "../src/direct-herdr.ts";
 
 // Run explicitly inside Herdr: PI_SUBAGENT_E2E=1 node --test test/direct-e2e.test.ts
-// Uses real configured Pi models and real Herdr tabs; never runs in the default package suite.
+// Uses real configured Pi models; a forbidden Herdr shim catches direct launch calls.
 const enabled = process.env.PI_SUBAGENT_E2E === "1";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const extension = join(packageRoot, "extensions", "subagent.ts");
@@ -40,6 +40,23 @@ type Observation = {
 async function runDirect(params: RecordValue, model: string): Promise<Observation> {
 	const sessionDir = await mkdtemp(join(tmpdir(), "pi-subagent-e2e-"));
 	const agentDir = await mkdtemp(join(tmpdir(), "pi-subagent-e2e-agent-"));
+	const forbiddenBin = join(agentDir, "bin");
+	await mkdir(forbiddenBin);
+	await writeFile(join(forbiddenBin, "herdr"), '#!/bin/sh\nprintf "called\\n" >> "$PI_SUBAGENT_E2E_HERDR_MARKER"\nexit 93\n', { mode: 0o755 });
+	const herdrMarker = join(agentDir, "herdr-called");
+	// Forward ordinary Git commands. Record any attempt to allocate a worktree, even if cleanup would hide it.
+	const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	await writeFile(join(forbiddenBin, "git"), `#!/bin/sh
+previous=''
+for arg do
+  if [ "$previous" = worktree ] && [ "$arg" = add ]; then
+    echo worktree-add >> "$PI_SUBAGENT_E2E_HERDR_MARKER"
+    exit 93
+  fi
+  previous=$arg
+done
+exec "$PI_SUBAGENT_E2E_REAL_GIT" "$@"
+`, { mode: 0o755 });
 	const configuredAgentDir = process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME!, ".pi", "agent");
 	try {
 		// Reuse credentials and the effective model routes, but not unrelated user Roles or extensions.
@@ -63,7 +80,7 @@ async function runDirect(params: RecordValue, model: string): Promise<Observatio
 		"--no-skills", "--no-context-files", "--no-builtin-tools", "--tools", "delegate_task",
 		"--model", model, "--thinking", "low", "--system-prompt",
 		"You are an E2E driver. Call delegate_task exactly once using the JSON arguments in the user message without changing them. Do not use other tools or repeat the delegation. Once the result arrives, stop.",
-	], { cwd: packageRoot, env: { ...process.env, PI_CODING_AGENT_DIR: agentDir }, stdio: ["pipe", "pipe", "pipe"] });
+	], { cwd: packageRoot, env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_E2E_HERDR_MARKER: herdrMarker, PI_SUBAGENT_E2E_REAL_GIT: realGit, PATH: `${forbiddenBin}:${process.env.PATH ?? ""}` }, stdio: ["pipe", "pipe", "pipe"] });
 	const toolCalls: RecordValue[] = [];
 	const toolResults: RecordValue[] = [];
 	const usageMessages: RecordValue[] = [];
@@ -112,7 +129,10 @@ async function runDirect(params: RecordValue, model: string): Promise<Observatio
 	child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-4000); });
 	child.stdin.write(`${JSON.stringify({ id: "e2e", type: "prompt", message: `Call delegate_task with exactly these arguments: ${JSON.stringify(params)}` })}\n`);
 	try {
-		return await completed;
+		const observed = await completed;
+		const calls = await readFile(herdrMarker, "utf8").catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return ""; throw error; });
+		assert.equal(calls, "", "native direct launch must not invoke Herdr or create a Git worktree");
+		return observed;
 	} catch (error) {
 		failure = error as Error;
 		throw error;
@@ -136,32 +156,27 @@ async function runDirect(params: RecordValue, model: string): Promise<Observatio
 function verify(observed: Observation, expectedMode: string, names: string[]): RecordValue[] {
 	assert.equal(observed.toolCalls.length, 1, "Main must call delegate_task once");
 	assert.equal(observed.toolCalls[0]!.args.mode, "direct");
-	assert.equal(observed.toolResults.length, 1, "the first verified tab must yield a handle");
+	assert.equal(observed.toolResults.length, 1, "the native launch must yield a handle");
 	assert.equal(observed.toolResults[0]!.isError, false);
-	assert.match(observed.toolResults[0]!.result.content[0].text, /Herdr tab:/);
+	assert.match(observed.toolResults[0]!.result.content[0].text, /Native direct read started/);
 	assert.equal(observed.message.details.mode, expectedMode);
 	assert.equal(observed.message.details.outcome, "completed");
 	assert.deepEqual(observed.message.details.entries.map((entry: RecordValue) => entry.name), names);
 	assert.deepEqual(observed.message.details.entries.map((entry: RecordValue) => entry.status), names.map(() => "succeeded"));
-	assert.equal(observed.message.details.tabs.length, names.length);
-	assert.match(observed.message.content, /Recovery \(also available via \/subagent\):/);
-	return observed.message.details.tabs;
+	assert.equal(observed.message.details.sessions.length, names.length);
+	assert.match(observed.message.content, /Native session evidence:/);
+	return observed.message.details.sessions;
 }
 
-async function closeOwnedTabs(tabs: RecordValue[]): Promise<void> {
-	for (const { tabId, paneId, sessionFile } of tabs) {
-		const info = JSON.parse(execFileSync("herdr", ["tab", "get", tabId], { encoding: "utf8", timeout: 15_000 }));
-		assert.equal(info.result.tab.workspace_id, process.env.HERDR_WORKSPACE_ID);
-		const pane = JSON.parse(execFileSync("herdr", ["pane", "get", paneId], { encoding: "utf8", timeout: 15_000 }));
-		assert.equal(pane.result.pane.tab_id, tabId);
-		execFileSync("herdr", ["tab", "close", tabId], { timeout: 15_000 });
+async function removeOwnedSessions(sessions: RecordValue[]): Promise<void> {
+	for (const { sessionFile } of sessions) {
 		const directory = dirname(sessionFile);
-		assert.ok(directory.startsWith(join(tmpdir(), "pi-subagent-direct-")) && sessionFile === join(directory, "session.jsonl"));
+		assert.ok(directory.startsWith(join(tmpdir(), "pi-subagent-native-")) && sessionFile === join(directory, "session.jsonl"));
 		await rm(directory, { recursive: true, force: true });
 	}
 }
 
-test("real Pi and Herdr deliver single, parallel, and chain direct results", { skip: !enabled, timeout: 3 * deadlineMs + 30_000 }, async (t) => {
+test("real Pi inside Herdr delivers native single, parallel, and chain direct results without Herdr calls", { skip: !enabled, timeout: 3 * deadlineMs + 30_000 }, async (t) => {
 	assert.equal(process.env.HERDR_ENV, "1", "Run from a Herdr-managed pane.");
 	assert.ok(process.env.HERDR_WORKSPACE_ID && process.env.HERDR_PANE_ID);
 	const source = process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME!, ".pi", "agent");
@@ -185,7 +200,7 @@ test("real Pi and Herdr deliver single, parallel, and chain direct results", { s
 	for (const [index, params] of tasks.entries()) {
 		const started = Date.now();
 		const observed = await runDirect(params, model);
-		const tabs = verify(observed, modes[index]!, names[index]!);
+		const sessions = verify(observed, modes[index]!, names[index]!);
 		try {
 			const outputs = index === 0 ? [`SINGLE-${token}`] : index === 1
 				? [`PARALLEL-A-${token}`, `PARALLEL-B-${token}`] : [`CHAIN-${token}`, `CHAIN-${token}`];
@@ -193,24 +208,24 @@ test("real Pi and Herdr deliver single, parallel, and chain direct results", { s
 				assert.ok(entry.summary.includes(outputs[position]!), `worker ${position} must return its assigned token`);
 			}
 			if (index === 2) {
-				const first = await readFile(tabs[0]!.sessionFile, "utf8");
+				const first = await readFile(sessions[0]!.sessionFile, "utf8");
 				const firstPrompt = JSON.parse(first.trim().split("\n").find((line) => {
 					const entry = JSON.parse(line);
 					return entry.type === "message" && entry.message?.role === "user";
 				})!).message.content[0].text;
 				const prior = exactDirectAnswer(first, firstPrompt);
-				const second = await readFile(tabs[1]!.sessionFile, "utf8");
+				const second = await readFile(sessions[1]!.sessionFile, "utf8");
 				assert.match(second, /Return exactly the literal text between the delimiters/);
 				assert.ok(second.includes(`<answer>${prior}</answer>`), "chain must substitute the exact preceding answer");
 				assert.ok(!second.includes("Return exactly the literal text between the delimiters. <answer>{previous}</answer>"));
 			}
-			const workers = await Promise.all(tabs.map(async ({ sessionFile }) => {
+			const workers = await Promise.all(sessions.map(async ({ sessionFile }) => {
 				const session = await readFile(sessionFile, "utf8");
 				return usageSummary(session.trim().split("\n").map((line) => JSON.parse(line).message));
 			}));
 			t.diagnostic(JSON.stringify({ mode: modes[index], model, elapsedMs: Date.now() - started, parent: observed.parentUsage, workers }));
 		} finally {
-			await closeOwnedTabs(tabs);
+			await removeOwnedSessions(sessions);
 		}
 	}
 });

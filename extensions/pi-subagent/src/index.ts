@@ -119,7 +119,7 @@ const CHILD_IDENTITY_POLICY = "You are a delegated Pi Subagent, not Main. Execut
 export const DELEGATE_TASK = {
 	id: "pi-subagent/delegateTask",
 	label: "Subagent delegation",
-	purpose: "Launch direct or checked isolated Pi delegation.",
+	purpose: "Launch shared-checkout Pi delegation.",
 	defaultProfile: "fast",
 } as const satisfies ModelTask;
 
@@ -291,7 +291,7 @@ function roleModelClass(value: unknown, source: string): ProfileName | undefined
 
 function rejectRetiredRoleIsolation(value: unknown, source: string): void {
 	if (value === undefined) return;
-	throw new Error(`${source}: Role isolation is retired; select mode \"isolated\" on delegate_task instead.`);
+	throw new Error(`${source}: Role isolation is retired; workers share the existing checkout.`);
 }
 
 const ROLE_FRONTMATTER_KEYS = ["name", "description", "modelClass", "tools", "extensions", "skills", "mcps"] as const;

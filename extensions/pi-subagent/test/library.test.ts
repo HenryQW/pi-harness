@@ -776,11 +776,11 @@ test("Role launch resolves call, Role, then Model Task routes", async (t) => {
 	const retiredRole = { ...role, isolation: "worktree" };
 	assert.throws(
 		() => prepareRoleLaunch(pi, ctx, { role: retiredRole, task, agentDir }),
-		/Role isolation is retired.*mode "isolated"/,
+		/Role isolation is retired.*existing checkout/,
 	);
 	assert.throws(
 		() => prepareRoleLaunch(pi, ctx, { role: retiredRole, route: { model, thinkingLevel: "high" } }),
-		/Role isolation is retired.*mode "isolated"/,
+		/Role isolation is retired.*existing checkout/,
 	);
 	// Direct launches validate the MCP allowlist in Main against the mcp.json the child reads.
 	const childHome = { PI_CODING_AGENT_DIR: agentDir };

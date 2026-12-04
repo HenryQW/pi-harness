@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg width="1280" height="720" viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="orchestration-architecture-title orchestration-architecture-desc" id="orchestration-architecture-root">
-        <title id="orchestration-architecture-title">Pi Subagent isolated workflow</title>
+        <title id="orchestration-architecture-title">Pi Subagent 30 historical isolated workflow</title>
         <desc id="orchestration-architecture-desc">Workers commit checked candidates for Main to stage while siblings run, advance dependent waves, validate the combined tip, and explicitly promote into unchanged clean Main.</desc>
         <defs>
       <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
@@ -50,7 +50,7 @@
           </marker>
         </defs>
         <rect width="1280" height="720" fill="#f0eee9"/>
-        <text class="section" x="40" y="120">CANDIDATE PRODUCTION</text>
+        <text class="section" x="40" y="120">VERSION 30 ONLY · CANDIDATE PRODUCTION</text>
         <text class="section" x="40" y="320">MAIN'S EXPLICIT ACTIONS</text>
 
         <!-- Draw connectors and their labels before nodes. -->

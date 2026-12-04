@@ -82,9 +82,9 @@ function harness(options: { keys?: TuiKeybindingsManager; ui?: boolean; mode?: "
 			pruned.push({ branches: items.map(({ branch }) => branch), allowIgnored, ...force ? { force } : {} });
 			return { text: "Pi Subagent prune in /git: removed", failed: 0, skipped: 0, ...options.cleanup };
 		},
-		inspectInTab: async (_root, id, _ctx, current) => {
+		inspect: async (_root, id, _ctx, current) => {
 			assert.equal(current(), true); inspectCount++;
-			return { ref: "D9.1", tabId: `tab-${id}`, name: "status-scout", sessionFile: "/status/session.jsonl" };
+			return `Saved status for ${id}\nBlocker: review required`;
 		},
 		canFollowup: () => active,
 		epoch: () => epoch,
@@ -605,11 +605,11 @@ test("the working report counts only live evidence before the menu opens", async
 	assert.match(unknown.working[0]!, /- No direct subagents are working\. Isolated status is unavailable\./);
 });
 
-test("inspection launches a Herdr tab without queuing a Main turn or changing work", async () => {
+test("inspection shows saved status without queuing a Main turn or changing work", async () => {
 	const h = harness();
 	h.responses.push(h.pick("request ·"), h.pick("Inspect"), h.pick("Back"), h.pick("Close"));
 	await h.run();
-	assert.deepEqual(h.reports, ["**✓ Status inspection D9.1 started**\n\n- **tab:** `tab-request`\n- **agent:** `status-scout`\n- **session:** `/status/session.jsonl`"]);
+	assert.deepEqual(h.reports, ["**● Status · request**\n\n- Saved status for request\n- Blocker: review required"]);
 	assert.equal(h.inspectCount, 1);
 	assert.deepEqual(h.queues.get("task"), ["first", "first", "third"]);
 	assert.deepEqual(h.sent, []);

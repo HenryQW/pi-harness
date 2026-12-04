@@ -86,9 +86,11 @@ export interface EphemeralSubagentRunInput {
 	onUpdate?: (text: string) => void;
 	onTokens?: (tokens: number) => void;
 	onActivity?: (event: EphemeralSubagentActivityEvent) => void;
+	/** Allow one retry only for an EAGAIN spawn failure before a child exists. */
+	retryReadOnlySpawn?: boolean;
 	/** Distinguish confirmed absence before spawn from an observed process exit. */
 	onProcessEnd?: (reason: "not-started" | "exited") => void;
-	prepare: () => Promise<{ launch: PiLaunch; task: string; cwd: string }>;
+	prepare: () => Promise<{ launch: PiLaunch; task: string; cwd: string; leaseFd?: number }>;
 }
 
 interface EphemeralSubagentResultBase {
@@ -123,6 +125,10 @@ export class EphemeralSubagentError extends Error {
 
 export interface EphemeralSubagentExecutor {
 	run(input: EphemeralSubagentRunInput): Promise<EphemeralSubagentResult>;
+}
+
+export interface EphemeralExecutorPool extends EphemeralSubagentExecutor {
+	withLimits(options: EphemeralSubagentExecutorOptions): EphemeralSubagentExecutor;
 }
 
 type BoundedText = { prefix: string; totalBytes: number };
@@ -182,6 +188,9 @@ function validateRunInput(value: unknown): EphemeralSubagentRunInput {
 	if (input.onActivity !== undefined && typeof input.onActivity !== "function") {
 		throw new TypeError("run.onActivity must be a function.");
 	}
+	if (input.retryReadOnlySpawn !== undefined && typeof input.retryReadOnlySpawn !== "boolean") {
+		throw new TypeError("run.retryReadOnlySpawn must be a boolean.");
+	}
 	if (input.onProcessEnd !== undefined && typeof input.onProcessEnd !== "function") {
 		throw new TypeError("run.onProcessEnd must be a function.");
 	}
@@ -220,7 +229,10 @@ function validatePrepared(value: unknown): Awaited<ReturnType<EphemeralSubagentR
 		}
 		env[name] = value;
 	}
+	const fd = prepared.leaseFd;
+	if (fd !== undefined && (typeof fd !== "number" || !Number.isSafeInteger(fd) || fd < 3)) throw new TypeError("Invalid native process lease descriptor.");
 	return {
+		...(typeof fd === "number" ? { leaseFd: fd } : {}),
 		launch: { args, env },
 		task: preparedText(prepared.task, "Prepared Subagent task"),
 		cwd: preparedText(prepared.cwd, "Prepared Subagent cwd"),
@@ -231,9 +243,7 @@ function validatePrepared(value: unknown): Awaited<ReturnType<EphemeralSubagentR
  * Creates a bounded ephemeral executor for callers already running inside Pi.
  * It reuses the active Pi process invocation; it does not resolve a standalone Pi installation.
  */
-export function createEphemeralSubagentExecutor(options: EphemeralSubagentExecutorOptions): EphemeralSubagentExecutor & {
-	withLimits(options: EphemeralSubagentExecutorOptions): EphemeralSubagentExecutor;
-} {
+export function createEphemeralSubagentExecutor(options: EphemeralSubagentExecutorOptions): EphemeralExecutorPool {
 	const validated = validateOptions(options);
 	if (process.env.PI_CODING_AGENT !== "true" || (process.title !== "pi" && process.title !== "pi-rpc")) {
 		const cause = new Error("Ephemeral Subagent executor requires active Pi (PI_CODING_AGENT=true and process title pi or pi-rpc).");
@@ -457,20 +467,47 @@ export function formatDuration(milliseconds: number): string {
 	return hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
 }
 
+class RetryableSpawnFailure extends Error {}
+
+function isTransientSpawnFailure(cause: unknown): boolean {
+	return cause instanceof Error && (cause as NodeJS.ErrnoException).code === "EAGAIN";
+}
+
 async function runPi(
-	prepared: { launch: PiLaunch; task: string; cwd: string },
+	prepared: { launch: PiLaunch; task: string; cwd: string; leaseFd?: number },
 	input: EphemeralSubagentRunInput,
 	budget: ValidatedExecutorOptions,
 	invocation: { command: string; args: string[] },
+): Promise<EphemeralSubagentResult> {
+	const startedAt = Date.now();
+	try {
+		return await runPiAttempt(prepared, input, budget, invocation, startedAt, input.retryReadOnlySpawn === true);
+	} catch (cause) {
+		if (!(cause instanceof RetryableSpawnFailure)) throw cause;
+		return await runPiAttempt(prepared, input, budget, invocation, startedAt, false);
+	}
+}
+
+async function runPiAttempt(
+	prepared: { launch: PiLaunch; task: string; cwd: string; leaseFd?: number },
+	input: EphemeralSubagentRunInput,
+	budget: ValidatedExecutorOptions,
+	invocation: { command: string; args: string[] },
+	startedAt: number,
+	allowRetry: boolean,
 ): Promise<EphemeralSubagentResult> {
 	if (input.signal?.aborted) {
 		notifyNotStarted(input);
 		throw abortError(input.signal);
 	}
 	const timeoutPolicy = budget.timeout;
+	if (Date.now() >= startedAt + timeoutPolicy.idleMs) {
+		notifyNotStarted(input);
+		const message = `Subagent timed out after ${formatDuration(timeoutPolicy.idleMs)} without a recognized Pi event.`;
+		throw new EphemeralSubagentError("timeout", message, new Error(message));
+	}
 	return await new Promise<EphemeralSubagentResult>((resolve, reject) => {
 		const args = [...invocation.args, "--mode", "json", "-p", ...prepared.launch.args, `Task: ${prepared.task}`];
-		const startedAt = Date.now();
 		const maxDeadline = timeoutPolicy.maxMs === null ? undefined : startedAt + timeoutPolicy.maxMs;
 		let child: ReturnType<typeof spawn>;
 		try {
@@ -488,12 +525,17 @@ async function runPi(
 					[EXECUTION_BUDGET_ENV]: JSON.stringify(executionBudget),
 				},
 				shell: false,
-				stdio: ["ignore", "pipe", "pipe"],
+				stdio: prepared.leaseFd === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", prepared.leaseFd],
 				detached: process.platform !== "win32",
 			});
 		} catch (cause) {
+			if (allowRetry && !input.signal?.aborted && Date.now() < startedAt + timeoutPolicy.idleMs && isTransientSpawnFailure(cause)) {
+				reject(new RetryableSpawnFailure());
+				return;
+			}
 			notifyNotStarted(input);
-			reject(new EphemeralSubagentError("spawn", cause instanceof Error ? cause.message : String(cause), cause));
+			if (input.signal?.aborted) reject(abortError(input.signal));
+			else reject(new EphemeralSubagentError("spawn", cause instanceof Error ? cause.message : String(cause), cause));
 			return;
 		}
 		child.stdout!.setEncoding("utf8");
@@ -526,6 +568,7 @@ async function runPi(
 		let timedOutAfterMs: number | undefined;
 		let timeoutReason: "idle" | "maximum" | undefined;
 		let childExited = false;
+		let childObserved = child.pid !== undefined;
 		let completedTokens = 0;
 		let currentTokens = 0;
 		let completedUsage: Usage | undefined;
@@ -550,6 +593,7 @@ async function runPi(
 		let onStderrEnd: (() => void) | undefined;
 		let onStdoutClose: (() => void) | undefined;
 		let onStderrClose: (() => void) | undefined;
+		let onChildSpawn: (() => void) | undefined;
 		let onChildError: ((error: Error) => void) | undefined;
 		let onChildExit: (() => void) | undefined;
 		let onChildClose: ((code: number | null) => void) | undefined;
@@ -572,6 +616,7 @@ async function runPi(
 			if (onStderrEnd) child.stderr!.off("end", onStderrEnd);
 			if (onStdoutClose) child.stdout!.off("close", onStdoutClose);
 			if (onStderrClose) child.stderr!.off("close", onStderrClose);
+			if (onChildSpawn) child.off("spawn", onChildSpawn);
 			if (onChildError) child.off("error", onChildError);
 			if (onChildExit) child.off("exit", onChildExit);
 			if (onChildClose) child.off("close", onChildClose);
@@ -580,6 +625,17 @@ async function runPi(
 			if (settled) return;
 			settled = true;
 			clearLifecycle();
+			const notStarted = spawnError !== undefined && child.pid === undefined && !childExited && !childObserved;
+			if (notStarted && allowRetry && (code === null || code < 0) && !callbackFailure && !aborted && !input.signal?.aborted
+				&& timedOutAfterMs === undefined && !limit && !protocolError && Date.now() < deadline && isTransientSpawnFailure(spawnError)) {
+				reject(new RetryableSpawnFailure());
+				return;
+			}
+			if (notStarted) {
+				try { input.onProcessEnd?.("not-started"); } catch (cause) {
+					callbackFailure = new EphemeralSubagentError("callback", "Subagent onProcessEnd callback failed.", cause);
+				}
+			}
 			if (callbackFailure) {
 				reject(new EphemeralSubagentError("callback", callbackFailure.message, callbackFailure.cause, accumulatedUsage()));
 			} else if (aborted) reject(abortError(input.signal, input.signal?.reason, accumulatedUsage()));
@@ -836,6 +892,7 @@ async function runPi(
 		};
 
 		onStdoutData = (data: string) => {
+			childObserved = true;
 			armPostExitIdleDeadline();
 			if (callbackFailure || protocolError || limit) return;
 			let offset = 0;
@@ -880,6 +937,7 @@ async function runPi(
 			}
 		};
 		onStderrData = (data: string) => {
+			childObserved = true;
 			armPostExitIdleDeadline();
 			appendBounded(stderr, data);
 		};
@@ -932,11 +990,9 @@ async function runPi(
 			timeoutReason = reason;
 			stop();
 		}
+		onChildSpawn = () => { childObserved = true; };
 		onChildError = (error) => {
 			spawnError = error;
-			if (child.pid === undefined) {
-				try { input.onProcessEnd?.("not-started"); } catch (cause) { failCallback("onProcessEnd", cause); }
-			}
 			if (input.signal?.aborted) aborted = true;
 		};
 		onChildExit = () => {
@@ -965,6 +1021,7 @@ async function runPi(
 			await Promise.race([Promise.all(pendingCallbacks), callbackFailed]);
 			complete(code);
 		};
+		child.once("spawn", onChildSpawn);
 		child.once("error", onChildError);
 		child.once("exit", onChildExit);
 		child.once("close", onChildClose);
