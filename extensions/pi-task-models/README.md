@@ -19,6 +19,7 @@ Requires Pi 1.5.0 or later in the 1.x series. Update installed consumer packages
 | [`@henryqw/pi-auto-compact`](https://pi.henry.wang/extensions/pi-auto-compact) | Consumer | Compaction defaults to `fast`. |
 | [`@henryqw/pi-herdr-tools`](https://pi.henry.wang/extensions/pi-herdr-tools) | Consumer | Side-thread and rename tasks default to `fast`. |
 | [`@henryqw/pi-memory`](https://pi.henry.wang/extensions/pi-memory) | Consumer | Candidate review, `/remember` preparation, and `/dream` promotion default to `balanced`. |
+| [`@henryqw/pi-subagent`](https://pi.henry.wang/extensions/pi-subagent) | Consumer | Selects a model and thinking level for each direct worker role. |
 
 ## Use
 
@@ -46,13 +47,16 @@ The check distinguishes a model outside the current session's scope from one abs
 
 ### Delegate routes
 
-`/task-models` lists the billion-context `acp_delegate` roles. Researcher defaults to `fast`; reviewer, worker, planner, and oracle default to `balanced`. Assign a profile to each role as needed. The first available route supplies the model and thinking level.
+Use Pi Subagent’s `delegate_task` for direct delegation. In `/task-models`, select the `pi-subagent` task for the role you want to configure.
 
-For new launches from `npm:billion-context`, Pi resolves the role route at each tool call. Profile edits apply to the next launch. An explicit model takes priority; an explicit thinking level takes priority when the selected model supports it. Resume calls stay unchanged.
+| Role | Default profile |
+| --- | --- |
+| `scout` | `fast` |
+| `reviewer`, `implementer`, `planner`, `oracle` | `balanced` |
 
-The delegate uses Pi's available text models, independent of the current session's model scope. Missing or invalid config and unusable routes block automatic launches with an error. A selected fallback is reported. A launched delegate is not retried when it fails.
+Pi Subagent reuses an existing Billion Context role assignment until you assign a profile to the native role. A request’s `modelClass` overrides the role profile for that launch.
 
-Upgrade: remove `/task-models sync-delegates` from your workflow. This extension no longer writes billion-context or legacy delegate config. Existing external role settings remain in place, but automatic task routes take priority for new launches.
+Direct workers select from Pi’s available text models. The parent session’s model scope applies only to the parent. Profile changes take effect on the next launch. If a profile has no usable route, Pi Subagent reports the error before starting the worker.
 
 ### Presets
 
