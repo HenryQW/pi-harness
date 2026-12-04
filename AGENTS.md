@@ -1,6 +1,6 @@
 # Agent instructions
 
-Keep active repository-specific policy here. ADRs own decisions, agent docs own runbooks, and scripts or workflows enforce checks; fix disagreements at their source. Nested `AGENTS.md` files in `extensions/`, `website/`, and `extensions/pi-pr/` add rules for their subtrees. Pi Subagent is a private development workspace. Keep its registry versions deprecated. Pi Cron remains archived under `deprecated/` and excluded from active work, tests, and publication.
+Keep active repository-specific policy here. ADRs own decisions, agent docs own runbooks, and scripts or workflows enforce checks; fix disagreements at their source. Nested `AGENTS.md` files in `extensions/`, `website/`, and `extensions/pi-pr/` add rules for their subtrees. Pi Subagent is an active public package. Use `delegate_task` for Pi delegation. Pi Cron remains archived under `deprecated/` and excluded from active work, tests, and publication.
 
 ## Code exploration
 

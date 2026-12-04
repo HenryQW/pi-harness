@@ -160,7 +160,7 @@ test("installer stays synchronized with every public Pi package", () => {
   assert.ok(!names.includes("@henryqw/pi-herdr"));
   assert.ok(!names.includes("@henryqw/pi-auto-dag"));
   assert.ok(!names.includes("@henryqw/pi-orchestrator"));
-  assert.ok(!names.includes("@henryqw/pi-subagent"));
+  assert.ok(names.includes("@henryqw/pi-subagent"));
   assert.ok(!names.includes("@henryqw/pi-cron"));
 });
 

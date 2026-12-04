@@ -4,12 +4,11 @@ Delegate bounded tasks to Pi workers. Direct tasks share your checkout. Isolated
 
 ## Install
 
-This private workspace supports local development. The registry versions are deprecated. From the harness checkout, build the workspace and start Pi with the local package.
-
 ```sh
-pnpm install --frozen-lockfile
-pi -e ./extensions/pi-subagent/extensions/subagent.ts
+pi install npm:@henryqw/pi-subagent
 ```
+
+If you use Billion Context for compression, set `pi.subagents` to `false` in `~/.config/billion-context/billion-context.json`. If you set `BILI_CONFIG_FILE`, edit that file instead. Restart Pi after you change the setting.
 
 Configure the required role profiles with `/task-models`. Direct tasks run in native Pi. For visible worker tabs or isolated tasks, use Herdr client and server version 0.9.3 or later.
 
@@ -25,7 +24,7 @@ Use the `scout`, `reviewer`, `implementer`, `planner`, or `oracle` role. Main ca
 
 The [delegation measurements](./docs/measurement.md) compare parent results and report live worker usage.
 
-Direct writes immediately affect your checkout. The extension blocks direct writes outside Herdr because it cannot prove that all native worker processes stopped. Use isolated mode for work that requires validation before integration.
+Direct writes immediately affect your checkout. The extension holds the checkout until it verifies that the worker and its lease holders stopped. Use isolated mode for work that requires validation before integration.
 
 ```json
 {

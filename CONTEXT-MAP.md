@@ -25,7 +25,7 @@ Each context defines package-specific language and its boundary. Contexts are ad
 | `pi-pr` | [Pi PR](extensions/pi-pr/CONTEXT.md) | Current-branch PR identity, workflow authority, feedback, publication, and confirmed merge |
 | `pi-session-recall` | [Pi Session Recall](extensions/pi-session-recall/CONTEXT.md) | Saved conversation evidence, branch-aware retrieval, and independent mining examples |
 | `pi-skill-mentions` | [Pi Skill Mentions](extensions/pi-skill-mentions/CONTEXT.md) | Inline completion for Skills and Prompt Templates |
-| `pi-subagent` | [Pi Subagent](extensions/pi-subagent/CONTEXT.md) | Private development workspace for native delegation and checked integration |
+| `pi-subagent` | [Pi Subagent](extensions/pi-subagent/CONTEXT.md) | Native Pi delegation and checked integration |
 | `pi-task-models` | [Pi Task Models](extensions/pi-task-models/CONTEXT.md) | Consumer-owned Model Tasks, shared routes, assignments, and presets |
 | `pi-undo` | [Pi Undo](extensions/pi-undo/CONTEXT.md) | Conversation rewind without filesystem rollback |
 
@@ -55,7 +55,7 @@ Scope boundaries also matter:
 
 ## Retired contexts
 
-These glossaries describe archived packages, not active contracts. The archives are excluded from workspace execution, tests, and publication. [ADR 021](docs/adr/021-herdr-workflow-consolidation.md) records the Herdr consolidation. [ADR 022](docs/adr/022-retire-pi-subagent-and-pi-cron.md) records the Pi Cron retirement and local Pi Subagent reactivation.
+These glossaries describe archived packages, not active contracts. The archives are excluded from workspace execution, tests, and publication. [ADR 021](docs/adr/021-herdr-workflow-consolidation.md) records the Herdr consolidation. [ADR 022](docs/adr/022-retire-pi-subagent-and-pi-cron.md) records the Pi Cron retirement and Pi Subagent reactivation.
 
 | Retired context | Historical glossary | Active replacement |
 | --- | --- | --- |
