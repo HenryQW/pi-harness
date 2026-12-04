@@ -26,6 +26,7 @@
       "./extensions/pi-notes/extensions/notes.ts",
       "./extensions/pi-pr/extensions/pr.ts",
       "./extensions/pi-task-models/extensions/task-models.ts",
+      "./extensions/pi-subagent/extensions/subagent.ts",
       "./extensions/pi-herdr-tools/extensions/index.ts",
       "./extensions/pi-bark/extensions/bark.ts",
       "./extensions/pi-memory/extensions/memory.ts",
@@ -38,11 +39,12 @@
     ],
     "skills": [
       "./extensions/pi-pr/skills",
+      "./extensions/pi-subagent/skills",
       "./extensions/pi-1password/skills"
     ]
   },
   "scripts": {
-    "build": "pnpm --filter @henryqw/pi-config-store --filter @henryqw/pi-herdr --filter @henryqw/pi-herdr-tools --filter @henryqw/pi-process --filter @henryqw/pi-task-models --filter @henryqw/pi-ask-question run build",
+    "build": "pnpm --filter @henryqw/pi-config-store --filter @henryqw/pi-herdr --filter @henryqw/pi-herdr-tools --filter @henryqw/pi-process --filter @henryqw/pi-subagent --filter @henryqw/pi-task-models --filter @henryqw/pi-ask-question run build",
     "postinstall": "pnpm run build",
     "test": "pnpm run test:root && node scripts/test-workspaces.mjs",
     "test:root": "node --test scripts/*.test.mjs && node --test 'evals/**/*.test.ts'",

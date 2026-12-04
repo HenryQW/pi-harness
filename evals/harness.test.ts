@@ -29,7 +29,7 @@ test("reports a run that never settles", () => {
 	assert.equal(parseEvents('{"type":"agent_start"}\n').error, "Pi did not settle");
 });
 
-test("active eval discovery skips archived suites", async () => {
+test("active eval discovery includes the local subagent suite", async () => {
 	const names = (await loadSuites()).map((suite) => suite.name);
-	assert.equal(names.includes("pi-subagent"), false);
+	assert.equal(names.includes("pi-subagent"), true);
 });
