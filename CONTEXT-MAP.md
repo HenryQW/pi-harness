@@ -25,6 +25,7 @@ Each context defines package-specific language and its boundary. Contexts are ad
 | `pi-pr` | [Pi PR](extensions/pi-pr/CONTEXT.md) | Current-branch PR identity, workflow authority, feedback, publication, and confirmed merge |
 | `pi-session-recall` | [Pi Session Recall](extensions/pi-session-recall/CONTEXT.md) | Saved conversation evidence, branch-aware retrieval, and independent mining examples |
 | `pi-skill-mentions` | [Pi Skill Mentions](extensions/pi-skill-mentions/CONTEXT.md) | Inline completion for Skills and Prompt Templates |
+| `pi-subagent` | [Pi Subagent](extensions/pi-subagent/CONTEXT.md) | Native Pi delegation and checked integration |
 | `pi-task-models` | [Pi Task Models](extensions/pi-task-models/CONTEXT.md) | Consumer-owned Model Tasks, shared routes, assignments, and presets |
 | `pi-undo` | [Pi Undo](extensions/pi-undo/CONTEXT.md) | Conversation rewind without filesystem rollback |
 
@@ -36,8 +37,8 @@ Arrows mean that the first context uses a capability owned by the second, unless
 
 | Contexts | Boundary and evidence |
 | --- | --- |
-| `pi-advisor`, `pi-auto-compact`, `pi-herdr-tools`, `pi-memory` → `pi-task-models` | Consumers declare their own Model Tasks and use shared Task Profiles. Pi remains the model authority; see [ADR 017](docs/adr/017-consumer-owned-task-model-routing.md). |
-| `pi-herdr-tools`, `pi-pr` → `pi-herdr` | The shared package supplies Herdr access. Consumers retain conversation and PR workflow ownership; see [ADR 002](docs/adr/002-shared-herdr-cli-client.md). |
+| `pi-advisor`, `pi-auto-compact`, `pi-herdr-tools`, `pi-memory`, `pi-subagent` → `pi-task-models` | Consumers declare their own Model Tasks and use shared Task Profiles. Pi remains the model authority; see [ADR 017](docs/adr/017-consumer-owned-task-model-routing.md). |
+| `pi-herdr-tools`, `pi-pr`, `pi-subagent` → `pi-herdr` | The shared package supplies Herdr access. Consumers retain conversation and PR workflow ownership; see [ADR 002](docs/adr/002-shared-herdr-cli-client.md). |
 | `pi-memory` → `pi-ask-question` | Memory conflict resolution uses the shared question UI; see [candidate review](extensions/pi-memory/README.md#candidate-review). |
 | `pi-footer` ← `pi-pr`, `pi-magpie`, `pi-codegraph` | The footer displays PR, quota, and index status. It also counts completed background workflow entries from a retired subagent install. It does not own those workflows; see [footer display](extensions/pi-footer/README.md#use). |
 | `pi-bark`, `pi-memory` ← `pi-herdr-tools` | Bark uses the Pi session name also shown by Herdr, without reading Herdr state. Memory recognizes side-thread children to omit parent-only injection; see their [Bark](extensions/pi-bark/README.md#automatic-status-notifications) and [Memory](extensions/pi-memory/README.md#works-with) guidance. |
@@ -54,7 +55,7 @@ Scope boundaries also matter:
 
 ## Retired contexts
 
-These glossaries describe archived packages, not active contracts. The archives are excluded from workspace execution, tests, and publication. [ADR 021](docs/adr/021-herdr-workflow-consolidation.md) records the Herdr consolidation. [ADR 022](docs/adr/022-retire-pi-subagent-and-pi-cron.md) records the retirement of `pi-subagent` and `pi-cron`.
+These glossaries describe archived packages, not active contracts. The archives are excluded from workspace execution, tests, and publication. [ADR 021](docs/adr/021-herdr-workflow-consolidation.md) records the Herdr consolidation. [ADR 022](docs/adr/022-retire-pi-subagent-and-pi-cron.md) records the Pi Cron retirement and Pi Subagent reactivation.
 
 | Retired context | Historical glossary | Active replacement |
 | --- | --- | --- |
@@ -65,6 +66,5 @@ These glossaries describe archived packages, not active contracts. The archives 
 | `pi-multi-codex` | [Pi Multi Codex](deprecated/pi-multi-codex/CONTEXT.md) | No replacement for numbered account slots or automatic failover. See [the retirement decision](docs/adr/023-retire-pi-multi-codex.md). |
 | `pi-cron` | [Pi Cron](deprecated/pi-cron/CONTEXT.md) | None. |
 | `pi-prompt-creator` | [Pi Prompt Creator](deprecated/pi-prompt-creator/CONTEXT.md) | None |
-| `pi-subagent` | [Pi Subagent](deprecated/pi-subagent/CONTEXT.md) | Direct delegation is `npm:billion-context` and `acp_delegate`. Checked worktrees have none. |
 
 Other retired packages have no context glossary. Their replacement guidance remains in [the archive index](deprecated/README.md).

@@ -102,21 +102,29 @@ export function exactDirectTerminalTurn(jsonl: string, prompt: string): boolean 
 const turnSuffix = (turn: string) => `\n\nTurn identity: ${turn}`;
 
 /** Refuse continuation unless the saved session's exact recorded turn is terminal and no later user turn exists. */
-export async function assertSettledDirectSession(sessionFile: string, turn: string): Promise<void> {
+export async function assertSettledDirectSession(sessionFile: string, turn: string, provedStopped = false): Promise<void> {
 	const info = await stat(sessionFile).catch((error: unknown) => {
 		throw new Error(`Saved Pi session ${sessionFile} is missing or unreadable`, { cause: error });
 	});
 	if (info.size > SESSION_LIMIT) throw new Error(`Saved Pi session ${sessionFile} exceeds 16 MiB`);
 	const jsonl = await readFile(sessionFile, "utf8");
 	let prompt: string | undefined;
+	let leaf: string | undefined;
 	for (const line of jsonl.trimEnd().split("\n")) {
 		const entry = JSON.parse(line) as Json;
 		const message = entry?.type === "message" ? entry.message as Json | undefined : undefined;
 		const text = message?.role === "user" && Array.isArray(message.content) && message.content.length === 1
 			? (message.content[0] as Json)?.text : undefined;
-		if (typeof text === "string" && text.endsWith(turnSuffix(turn))) prompt = text;
+		if (typeof text === "string" && text.endsWith(turnSuffix(turn))) {
+			if (prompt !== undefined) throw new Error("Saved Pi session repeats the recorded turn identity.");
+			prompt = text;
+			leaf = field(entry.id, "user entry id");
+		} else if (provedStopped && leaf !== undefined) {
+			if (message?.role === "user" || entry.parentId !== leaf) throw new Error("Stopped worker session contains a later user turn or a different branch.");
+			leaf = field(entry.id, "session entry id");
+		}
 	}
-	if (prompt === undefined || !exactDirectTerminalTurn(jsonl, prompt)) {
+	if (prompt === undefined || (!provedStopped && !exactDirectTerminalTurn(jsonl, prompt))) {
 		throw new Error(`Saved Pi session ${sessionFile} has no terminal final turn for the recorded prompt; the worker may still be running`);
 	}
 }
@@ -487,7 +495,7 @@ export function createDirectHerdr(pi: Pick<ExtensionAPI, "exec">, cwd: string, i
 						// Exclusive creation refuses a worker-planted file, symlink, or FIFO at this predictable path.
 						const file = join(dirname(sessionFile), `answer-${turn}.md`);
 						await writeFile(file, text, { flag: "wx", mode: 0o600 });
-						return { text, answerFile: file, inline: `${utf8Prefix(text, maxBytes)}\n\n[Answer truncated to ${maxBytes} of ${bytes} bytes; read the full answer at ${file}]` };
+						return { text, answerFile: file, inline: `${utf8Prefix(text, maxBytes)}\n\n[Answer truncated to ${maxBytes} of ${bytes} bytes; full answer saved]` };
 					};
 					const maybeAnswer = async () => {
 						try { return await readAnswer(); } catch (error) {

@@ -16,7 +16,22 @@ const extension = join(packageRoot, "extensions", "subagent.ts");
 const deadlineMs = 180_000;
 
 type RecordValue = Record<string, any>;
+function usageSummary(messages: RecordValue[]) {
+	const totals = { requests: 0, missing: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	for (const message of messages) {
+		if (message?.role !== "assistant") continue;
+		totals.requests++;
+		if (!["input", "output", "cacheRead", "cacheWrite"].every((key) => Number.isFinite(message.usage?.[key]))) {
+			totals.missing++;
+			continue;
+		}
+		for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) totals[key] += message.usage[key];
+	}
+	return totals;
+}
+
 type Observation = {
+	parentUsage: ReturnType<typeof usageSummary>;
 	toolCalls: RecordValue[];
 	toolResults: RecordValue[];
 	message: RecordValue;
@@ -30,6 +45,12 @@ async function runDirect(params: RecordValue, model: string): Promise<Observatio
 		// Reuse credentials and the effective model routes, but not unrelated user Roles or extensions.
 		await copyFile(join(configuredAgentDir, "auth.json"), join(agentDir, "auth.json"));
 		await chmod(join(agentDir, "auth.json"), 0o600);
+		try {
+			await copyFile(join(configuredAgentDir, "models.json"), join(agentDir, "models.json"));
+			await chmod(join(agentDir, "models.json"), 0o600);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
 		await mkdir(join(agentDir, "config", "pi-task-models"), { recursive: true });
 		await copyFile(join(configuredAgentDir, "config", "pi-task-models", "config.json"), join(agentDir, "config", "pi-task-models", "config.json"));
 	} catch (error) {
@@ -45,6 +66,7 @@ async function runDirect(params: RecordValue, model: string): Promise<Observatio
 	], { cwd: packageRoot, env: { ...process.env, PI_CODING_AGENT_DIR: agentDir }, stdio: ["pipe", "pipe", "pipe"] });
 	const toolCalls: RecordValue[] = [];
 	const toolResults: RecordValue[] = [];
+	const usageMessages: RecordValue[] = [];
 	let message: RecordValue | undefined;
 	let pending = Buffer.alloc(0);
 	let stderr = "";
@@ -71,6 +93,7 @@ async function runDirect(params: RecordValue, model: string): Promise<Observatio
 				if (event.type === "message_end" && event.message?.role === "assistant" && event.message.stopReason === "error") {
 					return fail(new Error("Pi provider failed; see the retained private session for details."));
 				}
+				if (event.type === "message_end" && event.message?.role === "assistant") usageMessages.push({ role: "assistant", usage: event.message.usage });
 				if (event.type === "tool_execution_start" && event.toolName === "delegate_task") toolCalls.push(event);
 				if (event.type === "tool_execution_end" && event.toolName === "delegate_task") {
 					toolResults.push(event);
@@ -81,7 +104,7 @@ async function runDirect(params: RecordValue, model: string): Promise<Observatio
 				if (event.type === "agent_settled" && message) {
 					settled = true;
 					clearTimeout(timer);
-					resolveResult({ toolCalls, toolResults, message });
+					resolveResult({ toolCalls, toolResults, message, parentUsage: usageSummary(usageMessages) });
 				}
 			}
 		});
@@ -138,7 +161,7 @@ async function closeOwnedTabs(tabs: RecordValue[]): Promise<void> {
 	}
 }
 
-test("real Pi and Herdr deliver single, parallel, and chain direct results", { skip: !enabled, timeout: 3 * deadlineMs + 30_000 }, async () => {
+test("real Pi and Herdr deliver single, parallel, and chain direct results", { skip: !enabled, timeout: 3 * deadlineMs + 30_000 }, async (t) => {
 	assert.equal(process.env.HERDR_ENV, "1", "Run from a Herdr-managed pane.");
 	assert.ok(process.env.HERDR_WORKSPACE_ID && process.env.HERDR_PANE_ID);
 	const source = process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME!, ".pi", "agent");
@@ -154,31 +177,40 @@ test("real Pi and Herdr deliver single, parallel, and chain direct results", { s
 		] },
 		{ mode: "direct", chain: [
 			{ role: "scout", name: "E2E chain first", task: `Reply with exactly CHAIN-${token}.`, access: "read", model },
-			{ role: "scout", name: "E2E chain second", task: "Repeat this prior answer verbatim: {previous}", access: "read", model },
+			{ role: "scout", name: "E2E chain second", task: "Return exactly the literal text between the delimiters. <answer>{previous}</answer>", access: "read", model },
 		] },
 	];
 	const modes = ["single", "parallel", "chain"];
 	const names = [["E2E single"], ["E2E parallel A", "E2E parallel B"], ["E2E chain first", "E2E chain second"]];
 	for (const [index, params] of tasks.entries()) {
+		const started = Date.now();
 		const observed = await runDirect(params, model);
 		const tabs = verify(observed, modes[index]!, names[index]!);
-		const outputs = index === 0 ? [`SINGLE-${token}`] : index === 1
-			? [`PARALLEL-A-${token}`, `PARALLEL-B-${token}`] : [`CHAIN-${token}`, `CHAIN-${token}`];
-		for (const [position, entry] of observed.message.details.entries.entries()) {
-			assert.ok(entry.summary.includes(outputs[position]!), `worker ${position} must return its assigned token`);
+		try {
+			const outputs = index === 0 ? [`SINGLE-${token}`] : index === 1
+				? [`PARALLEL-A-${token}`, `PARALLEL-B-${token}`] : [`CHAIN-${token}`, `CHAIN-${token}`];
+			for (const [position, entry] of observed.message.details.entries.entries()) {
+				assert.ok(entry.summary.includes(outputs[position]!), `worker ${position} must return its assigned token`);
+			}
+			if (index === 2) {
+				const first = await readFile(tabs[0]!.sessionFile, "utf8");
+				const firstPrompt = JSON.parse(first.trim().split("\n").find((line) => {
+					const entry = JSON.parse(line);
+					return entry.type === "message" && entry.message?.role === "user";
+				})!).message.content[0].text;
+				const prior = exactDirectAnswer(first, firstPrompt);
+				const second = await readFile(tabs[1]!.sessionFile, "utf8");
+				assert.match(second, /Return exactly the literal text between the delimiters/);
+				assert.ok(second.includes(`<answer>${prior}</answer>`), "chain must substitute the exact preceding answer");
+				assert.ok(!second.includes("Return exactly the literal text between the delimiters. <answer>{previous}</answer>"));
+			}
+			const workers = await Promise.all(tabs.map(async ({ sessionFile }) => {
+				const session = await readFile(sessionFile, "utf8");
+				return usageSummary(session.trim().split("\n").map((line) => JSON.parse(line).message));
+			}));
+			t.diagnostic(JSON.stringify({ mode: modes[index], model, elapsedMs: Date.now() - started, parent: observed.parentUsage, workers }));
+		} finally {
+			await closeOwnedTabs(tabs);
 		}
-		if (index === 2) {
-			const first = await readFile(tabs[0]!.sessionFile, "utf8");
-			const firstPrompt = JSON.parse(first.trim().split("\n").find((line) => {
-				const entry = JSON.parse(line);
-				return entry.type === "message" && entry.message?.role === "user";
-			})!).message.content[0].text;
-			const prior = exactDirectAnswer(first, firstPrompt);
-			const second = await readFile(tabs[1]!.sessionFile, "utf8");
-			assert.match(second, /Repeat this prior answer verbatim:/);
-			assert.ok(second.includes(`Repeat this prior answer verbatim: ${prior}`), "chain must substitute the exact preceding answer");
-			assert.ok(!second.includes("Repeat this prior answer verbatim: {previous}"));
-		}
-		await closeOwnedTabs(tabs);
 	}
 });

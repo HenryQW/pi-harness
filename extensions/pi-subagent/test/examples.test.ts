@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { findRole, loadRoleCatalog, parseRoleName, registerRoleDefaultsReporting, type RoleName } from "../src/index.ts";
+import { directRoleTask, findRole, loadRoleCatalog, parseRoleName, registerRoleDefaultsReporting, type RoleName } from "../src/index.ts";
 import { parseExecuteRequest } from "../src/schema.ts";
 
 test("README isolated request passes production graph admission", async () => {
@@ -27,7 +27,7 @@ async function isolatedAgentDir(t: import("node:test").TestContext): Promise<str
 	return agentDir;
 }
 
-test("missing config directory still returns validated built-in implementer, reviewer, and scout roles", async (t) => {
+test("missing config directory still returns validated built-in roles", async (t) => {
 	const agentDir = await isolatedAgentDir(t);
 	const roles = loadRoleCatalog(agentDir).roles;
 	const [implementer, reviewer, scout] = roles;
@@ -35,10 +35,10 @@ test("missing config directory still returns validated built-in implementer, rev
 	assert.deepEqual(roles.map(({ name, tools, extensions, skills, mcps }) => ({ name, tools, extensions, skills, mcps })), [
 		{ name: "implementer", tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], extensions: [], skills: [], mcps: [] },
 		{ name: "reviewer", tools: ["read", "grep", "find", "ls", "git_read"], extensions: [], skills: [], mcps: [] },
-		{ name: "scout", tools: ["read", "grep", "find", "ls", "git_read"], extensions: [], skills: [], mcps: [] },
+		...["scout", "planner", "oracle"].map((name) => ({ name, tools: ["read", "grep", "find", "ls", "git_read"], extensions: [], skills: [], mcps: [] })),
 	]);
 
-	assert.deepEqual(roles.map(({ modelClass }) => modelClass), [undefined, undefined, undefined]);
+	assert.ok(roles.every(({ modelClass }) => modelClass === undefined));
 
 	for (const contract of [
 		/root cause with the smallest complete diff.*no speculative work/is,
@@ -96,7 +96,7 @@ Custom scout body.
 `);
 
 	const roles = loadRoleCatalog(agentDir).roles;
-	assert.deepEqual(roles.map(({ name }) => name), ["implementer", "reviewer", "scout"]);
+	assert.deepEqual(roles.map(({ name }) => name), ["implementer", "reviewer", "scout", "planner", "oracle"]);
 	assert.deepEqual(roles.find(({ name }) => name === "implementer"), {
 		name: "implementer",
 		description: "Custom implementation policy",
@@ -216,7 +216,7 @@ test("duplicate names among user role files remain an error", async (t) => {
 	const catalog = loadRoleCatalog(agentDir);
 	assert.deepEqual(catalog.errors.map(({ file, name }) => [file, name]), [[join(rolesDir, "a.md"), "dup"], [join(rolesDir, "b.md"), "dup"]]);
 	assert.match(catalog.errors[0]!.message, /Duplicate Subagent role: dup/);
-	assert.deepEqual(catalog.roles.map(({ name }) => name), ["implementer", "reviewer", "scout"]);
+	assert.deepEqual(catalog.roles.map(({ name }) => name), ["implementer", "reviewer", "scout", "planner", "oracle"]);
 	assert.throws(() => findRole(catalog, "dup"), /Subagent role dup is unavailable: .*a\.md: Duplicate/);
 });
 
@@ -228,12 +228,12 @@ test("unknown Role frontmatter keys are rejected per file without hiding valid R
 	await writeFile(join(rolesDir, "scout.md"), "---\nname: scout\ndescription: d\ntools: []\nextensions: []\nskills: []\nreadOnly: true\n---\nBody.\n");
 	await writeFile(join(rolesDir, "garbled.md"), "not frontmatter");
 	const catalog = loadRoleCatalog(agentDir);
-	assert.deepEqual(catalog.roles.map(({ name }) => name), ["implementer", "reviewer", "good"], "an invalid override blocks the built-in it claims");
+	assert.deepEqual(catalog.roles.map(({ name }) => name), ["implementer", "reviewer", "planner", "oracle", "good"], "an invalid override blocks the built-in it claims");
 	assert.deepEqual(catalog.errors.map(({ name }) => name), ["garbled", "scout"]);
 	assert.equal(catalog.errors[1]!.message, `${join(rolesDir, "scout.md")}: unknown Role frontmatter key "readOnly"; expected name, description, modelClass, tools, extensions, skills, mcps.`);
-	assert.deepEqual([...catalog.sources], [["implementer", "built-in"], ["reviewer", "built-in"], ["good", "user"]]);
+	assert.deepEqual([...catalog.sources], [["implementer", "built-in"], ["reviewer", "built-in"], ["planner", "built-in"], ["oracle", "built-in"], ["good", "user"]]);
 	assert.throws(() => findRole(catalog, "scout"), /scout\.md: unknown Role frontmatter key "readOnly"/);
-	assert.throws(() => findRole(catalog, "missing"), /Unknown Subagent role: missing\. Available roles: implementer, reviewer, good\. 2 invalid Role file\(s\)/);
+	assert.throws(() => findRole(catalog, "missing"), /Unknown Subagent role: missing\. Available roles: implementer, reviewer, planner, oracle, good\. 2 invalid Role file\(s\)/);
 });
 
 test("roleDefaults merge into every Role first and deduplicate", async (t) => {
@@ -248,6 +248,7 @@ test("roleDefaults merge into every Role first and deduplicate", async (t) => {
 		{ name: "implementer", tools: ["read", "codegraph_explore", "bash", "edit", "write", "grep", "find", "ls"], extensions: ["/provider.ts"], skills: ["house-style"] },
 		{ name: "reviewer", tools: ["read", "codegraph_explore", "grep", "find", "ls", "git_read"], extensions: ["/provider.ts"], skills: ["house-style"] },
 		{ name: "scout", tools: ["read", "codegraph_explore", "grep"], extensions: ["/provider.ts", "/other.ts"], skills: ["house-style"] },
+		...["planner", "oracle"].map((name) => ({ name, tools: ["read", "codegraph_explore", "grep", "find", "ls", "git_read"], extensions: ["/provider.ts"], skills: ["house-style"] })),
 	]);
 	await writeFile(join(rolesDir, "config.json"), JSON.stringify({ roleDefaults: { extensions: ["relative.ts"], skills: ["house-style"], mcps: [] } }));
 	assert.deepEqual(loadRoleCatalog(agentDir).roles.find(({ name }) => name === "implementer")!.skills, ["house-style"], "invalid roleDefaults keys are dropped");
@@ -270,4 +271,16 @@ test("roleDefaults merge into every Role first and deduplicate", async (t) => {
 	await writeFile(path, JSON.stringify({ roleDefaults: { mcps: [], tools: "read" } }));
 	report(ctx);
 	assert.deepEqual(notices.at(-1), [`pi-subagent config issues (${path}): roleDefaults.tools: roleDefaults: tools must be an array of strings.; defaults replace invalid settings.`, "warning"]);
+});
+
+
+test("direct role routes inherit prior assignments without loading a delegate extension", async (t) => {
+	const dir = await isolatedAgentDir(t);
+	const config = join(dir, "config", "pi-task-models");
+	await mkdir(config, { recursive: true });
+	await writeFile(join(config, "config.json"), JSON.stringify({ profiles: {}, tasks: { "billion-context/acp-worker": "fav" } }));
+	assert.equal(directRoleTask("implementer", dir).defaultProfile, "fav");
+	assert.equal(directRoleTask("implementer", dir).id, "pi-subagent/implementer");
+	assert.equal(directRoleTask("scout", dir).defaultProfile, "fast");
+	assert.equal(directRoleTask("custom", dir).id, "pi-subagent/delegateTask");
 });

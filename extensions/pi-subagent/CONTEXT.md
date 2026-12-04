@@ -22,7 +22,7 @@ A bounded task in Main's shared checkout with declared `read` or `write` access.
 A display and continuation reference for one recorded direct worker, such as `D7.1`. It does not grant ownership of that worker.
 
 **Continued worker**:
-A new direct worker that resumes a finished worker's saved Pi conversation in a new tab with a new Direct reference.
+A direct worker that resumes a saved Pi conversation after the previous worker stops. It receives a new Direct reference.
 
 **Checkout admission**:
 The exclusive permission held by a direct write request or managed background writer that prevents Main and other direct writers from writing to the shared checkout. Pi Herdr supplies the shared process-local coordinator. Each owner keeps admission until termination is proven or a human explicitly waives a recovered reservation. A waiver does not prove termination; read classification is not a sandbox.

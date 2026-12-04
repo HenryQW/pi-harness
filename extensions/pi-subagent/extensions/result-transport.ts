@@ -157,7 +157,7 @@ function sourceFor(entry: WorkflowTransportEntry): string | undefined {
 
 function evidenceFor(entry: WorkflowTransportEntry, position: number, total: number): Evidence | undefined {
 	const source = sourceFor(entry);
-	if (!source) return;
+	if (!source || source === displaySummary(source)) return;
 	const [preview, remainder] = splitEvidence(source);
 	return {
 		heading: `- [${position}/${total}] ${entry.name} · ${entry.role} · ${entry.status === "rejected" ? "failure" : "result"}:`,

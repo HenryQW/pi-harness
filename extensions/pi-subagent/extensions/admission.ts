@@ -33,12 +33,32 @@ const exactTab = (a: any, b: any) => ["taskId", "entryId", "name", "tabId", "pan
 	&& ["taskId", "entryId", "name", "tabId", "paneId", "sessionFile", "leasePath", "turn", "cwd", "workspaceId"].every((key) => a[key] === b[key]);
 
 const resourceEntries = (record: Record, entries: readonly SessionEntry[]) => entries.filter((entry) => entry.type === "custom"
-	&& ["subagent-direct-tab", "subagent-direct-allocation"].includes(entry.customType) && (entry.data as any)?.taskId === record.taskId);
+	&& ["subagent-direct-tab", "subagent-direct-allocation", "subagent-direct-native"].includes(entry.customType) && (entry.data as any)?.taskId === record.taskId);
 const hasProof = (record: Record, entries: readonly SessionEntry[]) => {
 	const resources = record.resources as any[] | undefined;
 	if (!resources) return false;
 	if (record.proof === "not-dispatched") return !resources.length && !resourceEntries(record, entries).length;
 	if (record.proof !== "stopped" || !resources.length) return false;
+	if (resources.every((resource) => resource?.kind === "native-intent")) {
+		const keys = new Set<string>();
+		const saved = resourceEntries(record, entries);
+		if (saved.length !== resources.length) return false;
+		return resources.every((resource) => {
+			if (!["entryId", "sessionFile", "leasePath", "turn", "cwd", "role"].every((key) => text(resource[key]))
+				|| !isProcessLeaseIdentity(resource.leaseIdentity)
+				|| !["sessionFile", "leasePath", "cwd"].every((key) => isAbsolute(resource[key]) && normalize(resource[key]) === resource[key])
+				|| resource.sessionFile === resource.leasePath || dirname(resource.sessionFile) !== dirname(resource.leasePath)) return false;
+			const key = JSON.stringify([resource.entryId, resource.sessionFile, resource.turn]);
+			if (keys.has(key)) return false;
+			keys.add(key);
+			return saved.some((entry) => {
+				if (entry.type !== "custom" || entry.customType !== "subagent-direct-native") return false;
+				const details = entry.data as typeof resource;
+				return ["entryId", "sessionFile", "leasePath", "turn", "cwd", "role", "leaseIdentity"]
+					.every((field) => isDeepStrictEqual(resource[field], details?.[field]));
+			});
+		});
+	}
 	const fields = ["entryId", "name", "sessionFile", "leasePath", "turn", "workspaceId", "cwd"];
 	const tabFields = [...fields, "taskId", "tabId", "paneId"];
 	const valid = (value: any, keys = fields) => value && typeof value === "object" && !Array.isArray(value)
@@ -74,7 +94,7 @@ const identity = (record: Record) => `${record.sessionId}/${record.taskId}/${rec
 const evidence = (record: Record, entries: readonly SessionEntry[]) => {
 	const sources = (record.resources ?? []).flatMap((resource: any) => resource?.kind === "continuation-sources" && Array.isArray(resource.sources) ? resource.sources : []);
 	return JSON.stringify({ admission: record, records: entries.filter((entry) => entry.type === "custom"
-		&& ["subagent-direct-tab", "subagent-direct-allocation"].includes(entry.customType)
+		&& ["subagent-direct-tab", "subagent-direct-allocation", "subagent-direct-native"].includes(entry.customType)
 		&& ((entry.data as any)?.taskId === record.taskId || sources.some((source) => text(source?.taskId) && source.taskId === (entry.data as any)?.taskId && source.entryId === (entry.data as any)?.entryId)))
 		// Native forks can change parent links and move labels; neither changes worker evidence.
 		.map(({ id, customType, data }: any) => ({ id, customType, data })) });
@@ -112,7 +132,7 @@ function replay(entries: readonly SessionEntry[]): Map<string, Record> {
 		records.set(key, record);
 	}
 	for (const [index, entry] of entries.entries()) {
-		if (entry.type !== "custom" || !["subagent-direct-tab", "subagent-direct-allocation"].includes(entry.customType)) continue;
+		if (entry.type !== "custom" || !["subagent-direct-tab", "subagent-direct-allocation", "subagent-direct-native"].includes(entry.customType)) continue;
 		const tab = entry.data as any;
 		if (!tab || !text(tab.taskId)) throw new Error("Malformed legacy direct worker record.");
 		if (tasks.has(tab.taskId) || tab.access === "read") continue;
@@ -247,6 +267,10 @@ export function registerDirectAdmission(pi: ExtensionAPI, canWrite: (input: unkn
 			return Object.assign(() => {
 				if (records.get(key)?.state === "released") return;
 				if (ctx.sessionManager.getSessionId() !== record.sessionId) throw new Error("Direct release requires its original Pi session; admission retained.");
+				requireReady();
+				if (loadedSession !== record.sessionId || !isDeepStrictEqual(replay(ctx.sessionManager.getEntries()).get(key), record)) {
+					throw new Error("Direct reservation changed before local evidence retry or release; protection retained.");
+				}
 				// Only the local finalizer calls this after all effects are stopped or proved absent.
 				if (pendingTabs.size) {
 					requireReady();

@@ -17,27 +17,27 @@ const TASK_NAME_MAX_LENGTH = 29;
 const TaskNameSchema = Type.String({
 	minLength: 1,
 	maxLength: TASK_NAME_MAX_LENGTH,
-	description: `Short descriptive task name, about five words and fewer than ${TASK_NAME_MAX_LENGTH + 1} characters; C0/C1 control characters are rejected.`,
+	description: "Short display name",
 	pattern: DISPLAY_TEXT_CONTRACT.pattern,
 });
 
 const RoleSchema = Type.String({ minLength: 1, pattern: DISPLAY_TEXT_CONTRACT.pattern, description: "Configured Subagent role name" });
 const TaskSchema = Type.String({ minLength: 1, description: "Bounded task packet" });
-const ModelSchema = Type.String({ minLength: 1, pattern: DISPLAY_TEXT_CONTRACT.pattern, description: "Designated model as provider/modelId; replaces the selected route model" });
+const ModelSchema = Type.String({ minLength: 1, pattern: DISPLAY_TEXT_CONTRACT.pattern, description: "Override provider/model" });
 const ModelClassSchema = Type.Enum(PROFILE_NAMES, { type: "string", description: "Task model profile" });
 const DirectKindSchema = Type.Enum(["text"], { type: "string" });
 /** Main's honest per-task classification; only `write` reserves the checkout. Nothing enforces `read`. */
 export const DIRECT_ACCESS = ["read", "write"] as const;
 export type DirectAccess = (typeof DIRECT_ACCESS)[number];
 const ACCESS_GUIDANCE = `Declare "write" when the task may change files, Git state, or external resources, otherwise "read". "read" is not enforced (no sandbox): it skips checkout admission and runs concurrently. Use mode isolated for checked writes.`;
-const AccessSchema = Type.Enum(DIRECT_ACCESS, { type: "string", description: ACCESS_GUIDANCE });
-const DryRunSchema = Type.Boolean({ description: "Optional. When true, run every launch validation and return the resolved plan without starting workers, saving state, or reserving the checkout." });
-const ContinueFromSchema = Type.String({ pattern: "^D[1-9][0-9]*\\.[1-9][0-9]*$", description: "Optional direct worker reference such as D7.1. Continues that finished worker's Pi session in a new tab with this task; role must equal the recorded Role." });
+const AccessSchema = Type.Enum(DIRECT_ACCESS, { type: "string", description: "Use write for any potential mutation. Read is unsandboxed." });
+const DryRunSchema = Type.Boolean({ description: "Validate and preview without launching." });
+const ContinueFromSchema = Type.String({ pattern: "^D[1-9][0-9]*\\.[1-9][0-9]*$", description: "Resume the same Role and saved session, such as D7.1." });
 
 const PathsSchema = Type.Array(Type.String({ minLength: 1 }), {
 	minItems: 1,
 	maxItems: 32,
-	description: "Write tasks only: repo-relative globs (Node path.matchesGlob syntax, such as src/**) the task may change. The result flags changed paths outside them. Report only; nothing enforces it.",
+	description: "Write scope globs relative to the repo. Report only.",
 });
 
 export const DelegationSchema = Type.Object({
@@ -54,6 +54,7 @@ export const DelegationSchema = Type.Object({
 
 export const DirectWorkflowSchema = Type.Object({
 	mode: Type.Literal("direct"),
+	wait: Type.Optional(Type.Boolean({ description: "Return the result in this call." })),
 	repositories: Type.Optional(RepositorySelectionSchema),
 	role: Type.Optional(RoleSchema),
 	name: Type.Optional(TaskNameSchema),
@@ -68,18 +69,25 @@ export const DirectWorkflowSchema = Type.Object({
 	chain: Type.Optional(Type.Array(DelegationSchema, { minItems: 1, maxItems: MAX_WORKFLOW_ENTRIES })),
 }, { additionalProperties: false, description: "Direct mode: exactly one compact single, tasks, or chain workflow" });
 
+const CancelSchema = Type.Object({
+	mode: Type.Literal("cancel"),
+	id: Type.String({ pattern: "^direct-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$" }),
+}, { additionalProperties: false });
+
 // Parse each mode with its strict schema; expose a plain object root to tool providers.
+const checkedTask = WorkspaceRequestSchema.properties.tasks.items.properties;
+const checkedCommand = WorkspaceRequestSchema.properties.finalChecks.items.properties;
+const providerChecks = Type.Array(Type.Object({ ...checkedCommand, repository: Type.Optional(checkedCommand.repository) }, { additionalProperties: false }), { maxItems: 32 });
+// The model sees the common checked task fields once. Mode-specific parsers enforce all requirements.
+const providerCheckedTask = Type.Object({ ...checkedTask, kind: Type.Enum(["text", "changeset"], { type: "string" }),
+	checks: Type.Optional(providerChecks), inputs: Type.Optional(RepositorySelectionSchema) }, { additionalProperties: false });
 export const DelegateTaskParameters = Type.Object({
 	...DirectWorkflowSchema.properties,
-	mode: Type.Union([DirectWorkflowSchema.properties.mode, ExecuteRequestSchema.properties.mode]),
-	id: Type.Optional(ExecuteRequestSchema.properties.id),
+	mode: Type.Union([DirectWorkflowSchema.properties.mode, ExecuteRequestSchema.properties.mode, CancelSchema.properties.mode]),
+	id: Type.Optional(Type.Union([ExecuteRequestSchema.properties.id, CancelSchema.properties.id])),
 	goal: Type.Optional(ExecuteRequestSchema.properties.goal),
-	tasks: Type.Optional(Type.Union([
-		Type.Array(DelegationSchema, { minItems: 1, maxItems: MAX_WORKFLOW_ENTRIES }),
-		ExecuteRequestSchema.properties.tasks,
-		WorkspaceRequestSchema.properties.tasks,
-	])),
-	finalChecks: Type.Optional(Type.Union([ExecuteRequestSchema.properties.finalChecks, WorkspaceRequestSchema.properties.finalChecks])),
+	tasks: Type.Optional(Type.Array(Type.Union([DelegationSchema, providerCheckedTask]), { minItems: 1, maxItems: MAX_WORKFLOW_ENTRIES })),
+	finalChecks: Type.Optional(providerChecks),
 	finalJudgment: ExecuteRequestSchema.properties.finalJudgment,
 	dryRun: Type.Optional(DryRunSchema),
 }, { additionalProperties: false });
@@ -89,8 +97,8 @@ export type WorkflowMode = "single" | "parallel" | "chain";
 export type ParsedWorkflow = (
 	| { mode: "single"; delegations: [Delegation] }
 	| { mode: "parallel"; delegations: Delegation[] }
-	| { mode: "chain"; delegations: Delegation[] }) & { repositories?: RepositorySelection };
-export type ParsedDelegateTask = ({ mode: "direct"; workflow: ParsedWorkflow } | { mode: "isolated"; request: ExecuteRequest } | { mode: "workspace"; request: WorkspaceRequest }) & { dryRun: boolean };
+	| { mode: "chain"; delegations: Delegation[] }) & { repositories?: RepositorySelection; wait?: true };
+export type ParsedDelegateTask = ({ mode: "cancel"; id: string } | { mode: "direct"; workflow: ParsedWorkflow } | { mode: "isolated"; request: ExecuteRequest } | { mode: "workspace"; request: WorkspaceRequest }) & { dryRun: boolean };
 
 type DirectInput = Static<typeof DirectWorkflowSchema>;
 const DELEGATION_KEYS = ["role", "name", "task", "access", "paths", "continueFrom", "kind", "model", "modelClass"] as const;
@@ -170,6 +178,7 @@ export function parseWorkflow(value: unknown): ParsedWorkflow {
 	const workflow: ParsedWorkflow = mode === "single" ? { mode, delegations: [normalizeDelegation(input as Static<typeof DelegationSchema>, "workflow")] }
 		: mode === "parallel" ? { mode, delegations: input.tasks!.map((item, index) => normalizeDelegation(item, `tasks[${index}]`)) }
 		: { mode, delegations: input.chain!.map((item, index) => normalizeDelegation(item, `chain[${index}]`)) };
+	if (input.wait) workflow.wait = true;
 	if (input.repositories) {
 		workflow.repositories = parseRepositorySelection(input.repositories);
 		if (workflow.delegations.some((task) => task.continueFrom || task.paths)) throw new Error("Selected direct repositories do not support continueFrom or paths; use the repository-labelled change report and explicit task scope.");
@@ -184,6 +193,10 @@ export const writesCheckout = (workflow: ParsedWorkflow): boolean => workflow.de
 
 /** `dryRun` is a tool-call option, not part of the direct workflow or the durable isolated request. */
 export function parseDelegateTask(value: unknown): ParsedDelegateTask {
+	if (value && typeof value === "object" && "mode" in value && value.mode === "cancel") {
+		if (!Check(CancelSchema, value)) throw new Error("Cancellation requires only mode cancel and the exact direct workflow id.");
+		return { mode: "cancel", id: (value as Static<typeof CancelSchema>).id, dryRun: false };
+	}
 	let dryRun = false;
 	if (value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "dryRun")) {
 		const { dryRun: option, ...rest } = value as Record<string, unknown>;

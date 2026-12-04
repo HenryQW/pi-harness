@@ -25,7 +25,7 @@ import {
 } from "../src/index.ts";
 
 const model: NonNullable<ExtensionContext["model"]> = {
-	provider: "openai-codex-2",
+	provider: "openai-codex",
 	id: "gpt-test",
 	name: "Test",
 	api: "openai-responses",
@@ -586,7 +586,7 @@ test("Role MCP allowlists preserve validated native exposure without automatic c
 	] as const) {
 		await writeFile(mcpPath, JSON.stringify({ mcpServers: { docs } }));
 		assert.throws(() => loadRoleMcpConfig(agentDir, ["docs"]), message);
-		assert.throws(() => prepareRoleLaunch(pi, { isProjectTrusted: () => true, model, scopedModels: [], modelRegistry: { getAvailable: () => [model] } }, {
+		assert.throws(() => prepareRoleLaunch(pi, { isProjectTrusted: () => true, scopedModels: [], modelRegistry: { getAvailable: () => [model] } }, {
 			role: { ...role, mcps: ["docs"] }, route: { model, thinkingLevel: "high" }, env: { PI_CODING_AGENT_DIR: agentDir },
 		}), message);
 	}
@@ -727,14 +727,13 @@ test("Role launch resolves call, Role, then Model Task routes", async (t) => {
 		"--exclude-tools", "delegate_task,ask_question,subagent_status,subagent_resume,subagent_stage,subagent_abort,subagent_workspace,tool_search",
 	]);
 	assert.deepEqual(valuesAfter(launch.args, "--extension").slice(0, 2), ["/roles/reviewer.ts", "/caller/adapter.ts"]);
-	assert.equal(valuesAfter(launch.args, "--extension").filter((path) => path.endsWith("/pi-multi-codex/extensions/multi-codex.ts")).length, 1);
 	const extensionArgs = valuesAfter(launch.args, "--extension");
 	assert.match(extensionArgs.at(-1)!, /pi-subagent\/extensions\/role-tools\.ts$/);
 	assert.deepEqual(valuesAfter(launch.args, "--skill"), ["/effective/security/SKILL.md"]);
 	assert.equal(launch.args.includes("--tools"), false);
 	assert.equal(launch.args.includes("--no-tools"), false);
 	assert.equal(valueAfter(launch.args, `--${ROLE_TOOL_POLICY_FLAG}`), JSON.stringify(["read", "grep", "submit"]));
-	assert.equal(valueAfter(launch.args, "--model"), "openai-codex-2/gpt-test");
+	assert.equal(valueAfter(launch.args, "--model"), "openai-codex/gpt-test");
 	assert.equal(valueAfter(launch.args, "--thinking"), "high");
 	assert.ok(launch.args.includes("--no-approve"));
 	assert.equal(
@@ -856,7 +855,7 @@ test("Role preparation reports fallback identity without delivering a warning", 
 	const role: Role = { name: "worker", description: "Test worker", tools: [], extensions: [], skills: [], systemPrompt: "Do the task." };
 	const task = { id: "pi-example/review", label: "Review", purpose: "Review work.", defaultProfile: "fast" } as const;
 	const launch = (overrides = {}) => prepareRoleLaunch(pi, ctx, { role, task, agentDir, ...overrides });
-	const fallback = (profileName: string) => ({ profileName, model: "openai-codex-2/gpt-test", thinkingLevel: "high" });
+	const fallback = (profileName: string) => ({ profileName, model: "openai-codex/gpt-test", thinkingLevel: "high" });
 	assert.equal(launch({ modelClass: "fast" }).fallback, undefined);
 	assert.deepEqual(launch({ role: { ...role, modelClass: "balanced" } }).fallback, fallback("balanced"), "scope-pinned thinking can require the fallback for the same model");
 	const assigned = launch();

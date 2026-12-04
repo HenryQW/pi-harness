@@ -64,8 +64,6 @@ export {
 	type PrepareExactReviewEvidenceInput,
 } from "./review-evidence.ts";
 
-const CODEX_ALIAS = /^openai-codex-(?:[2-9]|[1-9]\d+)$/;
-const MULTI_CODEX_EXTENSION = fileURLToPath(import.meta.resolve("@henryqw/pi-multi-codex/extensions/multi-codex.ts"));
 const ROLE_MCP_EXTENSION = fileURLToPath(new URL("../extensions/role-mcp.ts", import.meta.url));
 const ROLE_TOOLS_EXTENSION = fileURLToPath(new URL("../extensions/role-tools.ts", import.meta.url));
 const GIT_READ_EXTENSION = fileURLToPath(new URL("../extensions/git-read.ts", import.meta.url));
@@ -430,7 +428,21 @@ function applyRoleDefaults(role: Role, defaults: RoleDefaults): Role {
 }
 
 // Built-in Roles resolved from the package-shipped Markdown relative to this module.
-const BUILTIN_ROLE_NAMES = ["implementer", "reviewer", "scout"] as const;
+const BUILTIN_ROLE_NAMES = ["implementer", "reviewer", "scout", "planner", "oracle"] as const;
+const previousRoleNames = { implementer: "worker", reviewer: "reviewer", scout: "researcher", planner: "planner", oracle: "oracle" } as const;
+export const DIRECT_ROLE_TASKS = BUILTIN_ROLE_NAMES.map((role) => ({
+	role, id: `pi-subagent/${role}`, label: `Delegate ${role}`, purpose: `Select the direct ${role} worker route.`,
+	defaultProfile: role === "scout" ? "fast" : "balanced",
+} as const satisfies ModelTask & { role: BuiltinRoleName }));
+
+/** Reuse an existing role assignment during cutover. Native assignments take priority in the route resolver. */
+export function directRoleTask(role: string, agentDir = getAgentDir()): ModelTask {
+	const task = DIRECT_ROLE_TASKS.find((candidate) => candidate.role === role);
+	if (!task) return DELEGATE_TASK;
+	const { tasks } = loadTaskModelsConfig(agentDir).value;
+	const inherited = tasks[`billion-context/acp-${previousRoleNames[task.role]}`];
+	return { id: task.id, label: task.label, purpose: task.purpose, defaultProfile: inherited ?? task.defaultProfile };
+}
 export type BuiltinRoleName = (typeof BUILTIN_ROLE_NAMES)[number];
 
 /** Single-file Role parser shared by built-in and user roles. */
@@ -644,7 +656,6 @@ function prepareRoleLaunchFromSkills(
 	}
 	const extensions = [
 		...selectedExtensions,
-		...(CODEX_ALIAS.test(input.route.model.provider) ? [MULTI_CODEX_EXTENSION] : []),
 		// Always loaded: it connects the servers that Role extensions register; `mcps` gates only mcp.json.
 		ROLE_MCP_EXTENSION,
 		...(role.tools.includes("git_read") ? [GIT_READ_EXTENSION] : []),

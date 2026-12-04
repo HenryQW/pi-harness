@@ -51,7 +51,7 @@ Some settings disable a feature when they are invalid, and do not use a default.
 
 Each row shows an active extension. A filled square marks a **direct** runtime or peer dependency on the package above its column. Empty rows have no internal dependencies. Column counts show how many extensions depend directly on that package.
 
-![Matrix showing 18 direct internal dependency edges across 20 active Pi extensions and five dependency packages; Pi Herdr Tools uses Pi Herdr for guarded command recovery and Pi Task Models for model routing; the matrix excludes deprecated extensions; package manifests specify version requirements](./docs/extension-dependencies.svg)
+![Matrix showing 22 direct internal dependency edges across 21 active Pi extensions and five dependency packages; Pi Herdr Tools uses Pi Herdr for guarded command recovery and Pi Task Models for model routing; the matrix excludes deprecated extensions; package manifests specify version requirements](./docs/extension-dependencies.svg)
 
 The matrix excludes development and transitive dependencies, deprecated extensions, and `@deprecated/`.
 

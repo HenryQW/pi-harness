@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { readFileSync, renameSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
@@ -648,7 +649,7 @@ test("direct returns verified nonfocused tab and sends exact result once as foll
 			await waitFor(() => app.sentMessages.length === 1);
 			assert.equal(app.pendingResult(), false, "retained tab records own no future result");
 			const message = app.sentMessages[0]!.message;
-			assert.match(message.content.slice(message.content.indexOf("\n") + 1), /^Delegation completed · 1 completed\n✓ \[1\/1\] Check · worker · test\/text-model · thinking low · 1\.2k tok · \d+s — exact answer\nResults:\n- \[1\/1\] Check · worker · result:\nexact answer\nRecovery \(also available via \/subagent\):\n/);
+			assert.match(message.content.slice(message.content.indexOf("\n") + 1), /^Delegation completed · 1 completed\n✓ \[1\/1\] Check · worker · test\/text-model · thinking low · 1\.2k tok · \d+s — exact answer\nRecovery \(also available via \/subagent\):\n/);
 			assert.match(message.content, /tab w-test:t2 · pane w-test:p2/);
 			assert.deepEqual(message.details.entries.map(({ id, index, name, role, status, summary }: any) => ({ id, index, name, role, status, summary })), [
 				{ id: "call:single:0", index: 0, name: "Check", role: "worker", status: "succeeded", summary: "exact answer" },
@@ -919,7 +920,7 @@ test("direct write reports new commits and changed paths and flags paths outside
 			app.handlers.get("tool_result")!({ toolCallId: "write" });
 			await waitFor(() => app.sentMessages.length === 1);
 			const { content, details } = app.sentMessages[0]!.message;
-			assert.match(content, new RegExp(`\\n  commit ${git("rev-parse", "--short", "HEAD")} worker commit\\n  changed notes\\.txt \\(outside declared paths\\)\\n  changed dirty\\.txt\\n  changed src/x\\.ts\\n[^]*Results:`));
+			assert.match(content, new RegExp(`\\n  commit ${git("rev-parse", "--short", "HEAD")} worker commit\\n  changed notes\\.txt \\(outside declared paths\\)\\n  changed dirty\\.txt\\n  changed src/x\\.ts\\n[^]*Recovery`));
 			assert.deepEqual(details.entries[0].checkout.report.paths, [{ path: "notes.txt", outside: true }, { path: "dirty.txt" }, { path: "src/x.ts" }]);
 		});
 	});
@@ -1475,11 +1476,30 @@ test("parallel direct delegation returns after first verified tab and delivers o
 	});
 });
 
-test("an oversized exact answer in an 8-task request succeeds with a bounded, recoverable result", async () => {
+for (const mode of ["json", "print", "rpc"] as const) test(`direct ${mode} caller receives the terminal answer in the tool result`, async () => {
 	await environment(async (agentDir) => {
 		await writeWorkerRole(agentDir);
 		await herdrEnvironment(async (cwd) => {
-			const large = "é".repeat(4_000);
+			const fake = fakeHerdr(cwd, () => "finished worker answer");
+			const app = harness({ cwd, herdr: fake.exec });
+			app.ctx.mode = mode;
+			app.handlers.get("session_start")?.({}, app.ctx);
+			const args = app.tool.prepareArguments!({ mode: "direct", role: "worker", name: "Read", task: "Inspect", access: "read", ...(mode === "rpc" ? { wait: true } : {}) });
+			const result = await app.tool.execute("inline", args, undefined, undefined, app.ctx);
+			assert.equal(result.details.outcome, "completed");
+			assert.match(result.content[0].text, /finished worker answer/);
+			assert.equal(app.sentMessages.length, 0);
+			assert.equal(app.pendingResult(), false);
+		});
+	});
+});
+
+for (const fixture of ["unicode", "report"]) test(`eight-worker result preserves the complete ${fixture} and delivers short answers once`, async () => {
+	await environment(async (agentDir) => {
+		await writeWorkerRole(agentDir);
+		await herdrEnvironment(async (cwd) => {
+			const large = fixture === "unicode" ? "é".repeat(4_000)
+				: Array.from({ length: 420 }, (_, i) => `src/feature-${i}.ts passes check ${i}.`).join("\n");
 			const fake = fakeHerdr(cwd, (prompt) => prompt.startsWith("task 0") ? large : "exact answer");
 			const app = harness({ cwd, herdr: fake.exec });
 			app.handlers.get("session_start")?.({}, app.ctx);
@@ -1488,12 +1508,19 @@ test("an oversized exact answer in an 8-task request succeeds with a bounded, re
 			await waitFor(() => app.sentMessages.length === 1);
 			const message = app.sentMessages[0]!.message;
 			assert.deepEqual(message.details.entries.map(({ status }: any) => status), Array(8).fill("succeeded"));
-			const [, file] = message.content.match(/é\n\n\[Answer truncated to 5120 of 8000 bytes; read the full answer at (\S+answer-[0-9a-f]{32}\.md)\]/)!;
+			assert.ok(message.content.includes(`[Answer truncated to 512 of ${Buffer.byteLength(large)} bytes; full answer saved]`));
+			assert.equal(message.content.split("exact answer").length - 1, 7);
+			const file = message.details.entries[0].answerFile;
 			assert.equal(await readFile(file!, "utf8"), large);
-			assert.equal(message.details.entries[0].answerFile, file);
+			assert.equal(message.content.split(file).length, 2, "link the full answer once");
 			assert.match(message.content, /Answer recovery \(full files\):\n- parallel:parallel:0 · full answer:/);
 			assert.equal(message.details.tabs.find(({ entryId }: any) => entryId === "parallel:parallel:0").sessionFile, join(dirname(file!), "session.jsonl"));
-			assert.ok(fake.calls.some((args) => args[1] === "prompt" && args[3]!.includes("Final answer budget: 5120 bytes, conclusions first.")));
+			if (fixture === "report" && process.env.PI_SUBAGENT_RESULT_CAPTURE) {
+				const capture = message.content.replace(/\/[^\s]+?(?:session\.jsonl|answer-[0-9a-f]{32}\.md)/g,
+					(path: string) => path.endsWith(".md") ? "/fixture/answer.md" : "/fixture/session.jsonl");
+				await writeFile(process.env.PI_SUBAGENT_RESULT_CAPTURE, capture, { flag: "wx" });
+			}
+			assert.ok(fake.calls.some((args) => args[1] === "prompt" && args[3]!.includes("Final answer budget: 512 bytes, conclusions first.")));
 		});
 	});
 });
@@ -1540,7 +1567,7 @@ for (const tools of ["read", "bash", "read, bash"]) test(`a chain passes a large
 			const prompts = fake.calls.filter(([kind, command]) => kind === "agent" && command === "prompt");
 			assert.ok(prompts[1]![3]!.startsWith(`Use ${reader} to read the complete task packet`));
 			assert.deepEqual(app.sentMessages[0]!.message.details.entries.map(({ status }: any) => status), ["succeeded", "succeeded"]);
-			assert.ok(app.sentMessages[0]!.message.content.includes(`Answer truncated to 20480 of ${Buffer.byteLength(large)} bytes`));
+			assert.ok(app.sentMessages[0]!.message.content.includes(`Answer truncated to 2048 of ${Buffer.byteLength(large)} bytes`));
 		});
 	});
 });
@@ -2228,7 +2255,7 @@ test("Stop this worker ends one read worker while siblings finish and Main gets 
 				"Back / refresh",
 			]);
 			assert.ok(app.notifications.some(({ message }) => message.startsWith("**✓ Worker stopped;")));
-			const [second] = app.sessionEntries.filter(({ data }) => data.display.worker === 2).map(({ data }) => data);
+			const [second] = app.sessionEntries.filter(({ data }) => data.display?.worker === 2).map(({ data }) => data);
 			assert.deepEqual(fake.calls.filter(([kind, action]) => (kind === "pane" && action === "close") || (kind === "agent" && action === "send-keys")),
 				[["agent", "send-keys", second.name, "ctrl+c"], ["pane", "close", second.paneId]]);
 			assert.equal(app.sentMessages.length, 0, "Main waits for the sibling");
@@ -2354,5 +2381,490 @@ test("automatic collection uses the workspace trigger and skips locally active w
 			assert.ok((await readFile(active.sessionFile, "utf8")).includes("finished too"));
 			await app.handlers.get("session_shutdown")!({}, app.ctx);
 		});
+	});
+});
+
+test("Main cancels an owned writer and continues its incomplete saved turn after stop proof", async () => {
+	await environment(async (agentDir) => {
+		await writeWorkerRole(agentDir);
+		await herdrEnvironment(async (cwd) => {
+			const fake = fakeHerdr(cwd);
+			let interrupt = true;
+			let waiting = false;
+			const app = harness({ cwd, lsof: async () => ({ code: 1, stdout: "", stderr: "" }), herdr: async (args, options) => {
+				if (interrupt && args[0] === "agent" && args[1] === "wait") {
+					waiting = true;
+					await new Promise<void>((resolve) => options!.signal!.addEventListener("abort", () => resolve(), { once: true }));
+					return { code: -1, killed: true, stdout: "", stderr: "" };
+				}
+				return fake.exec(args);
+			} });
+			await app.handlers.get("session_start")!({}, app.ctx);
+			const params = { mode: "direct", role: "worker", name: "Edit", task: "edit", access: "write" };
+			await app.handlers.get("tool_call")!({ toolCallId: "edit", toolName: "delegate_task", input: params }, app.ctx);
+			const started = await app.tool.execute("edit", params, undefined, undefined, app.ctx);
+			await waitFor(() => waiting);
+			const source = app.sessionEntries.find(({ customType }) => customType === "subagent-direct-tab").data;
+			const prompt = fake.calls.find(([kind, action]) => kind === "agent" && action === "prompt")![3];
+			const partial = JSON.stringify({ type: "message", id: "turn", parentId: null, message: { role: "user", content: [{ type: "text", text: prompt }] } });
+			await writeFile(source.sessionFile, partial + "\n");
+			const cancel = { mode: "cancel", id: started.details.taskId };
+			assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "cancel", toolName: "delegate_task", input: cancel }, app.ctx), undefined);
+			assert.equal((await app.tool.execute("cancel", cancel, undefined, undefined, app.ctx)).details.outcome, "cancelled");
+			assert.equal(app.sentMessages.length, 0);
+			await assert.rejects(app.tool.execute("replay", cancel, undefined, undefined, app.ctx), /locally owned workflow/);
+			interrupt = false;
+			const follow = { mode: "direct", role: "worker", name: "Inspect", task: "inspect previous edits", access: "read", continueFrom: "D1.1" };
+			await writeFile(source.sessionFile, partial + '\n{"type":"message","id":"extra","parentId":"turn","message":{"role":"user","content":[]}}\n');
+			await assert.rejects(app.tool.execute("stale", { ...follow, dryRun: true }, undefined, undefined, app.ctx), /later user turn/);
+			await writeFile(source.sessionFile, partial + "\n");
+			await app.tool.execute("resume", follow, undefined, undefined, app.ctx);
+			await waitFor(() => app.sentMessages.length === 1);
+			assert.equal(app.sentMessages[0]!.message.details.outcome, "completed");
+		});
+	});
+});
+
+async function nativeEnvironment(run: (agentDir: string) => Promise<void>) {
+	const previous = process.env.HERDR_ENV;
+	delete process.env.HERDR_ENV;
+	try {
+		await environment(async (agentDir) => {
+			await writeWorkerRole(agentDir);
+			await writeFile(process.argv[1]!, `import { appendFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const file = args[args.indexOf("--session") + 1];
+const prompt = args.at(-1);
+const id = Math.random().toString(16).slice(2);
+let answer = prompt.includes("large-answer") ? "x".repeat(6000) : prompt.includes("second-step") ? (prompt.includes("first-answer") ? "chain-ok" : "missing-previous") : "first-answer";
+if (prompt.includes("report-budget")) { const { maxTurns, maxMs, maxTokens } = JSON.parse(process.env.PI_SUBAGENT_EXECUTION_BUDGET); answer = JSON.stringify({ maxTurns, maxMs, maxTokens }); }
+if (prompt.includes("Declared access: write")) answer = prompt.includes("bad-completion") ? "not JSON" : JSON.stringify({ outcome: prompt.includes("failed-completion") ? "failed" : "succeeded", answer: prompt.includes("null-in-answer") ? "result" + String.fromCharCode(0) : "writer done" });
+if (prompt.includes("write-checkout")) writeFileSync("owned.txt", "changed");
+if (prompt.includes("delay-worker")) await new Promise(resolve => setTimeout(resolve, 10000));
+if (prompt.includes("short-delay")) await new Promise(resolve => setTimeout(resolve, 400));
+appendFileSync(file, JSON.stringify({ type: "message", id, parentId: null, message: { role: "user", content: [{ type: "text", text: prompt }] } }) + "\\n");
+appendFileSync(file, JSON.stringify({ type: "message", id: id + "a", parentId: id, message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" } }) + "\\n");
+const usage = { input: 11, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0.02, output: 0.01, cacheRead: 0, cacheWrite: 0, total: 0.03 } };
+console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", usage, content: [{ type: "text", text: answer }], stopReason: "stop" } }));
+console.log(JSON.stringify({ type: "agent_settled", aborted: prompt.includes("bad-protocol") ? null : false }));`);
+			await run(agentDir);
+		});
+	} finally { if (previous === undefined) delete process.env.HERDR_ENV; else process.env.HERDR_ENV = previous; }
+}
+
+test("native direct inline chain retains full answers and passes exact previous text", async () => {
+	await nativeEnvironment(async () => {
+		const app = harness();
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const result = await app.tool.execute("native", { mode: "direct", chain: [
+			{ role: "worker", name: "First", task: "first-step", access: "read" },
+			{ role: "worker", name: "Second", task: "second-step {previous}", access: "read" },
+		] }, undefined, undefined, app.ctx);
+		assert.deepEqual(result.details.entries.map((entry: any) => entry.status), ["succeeded", "succeeded"]);
+		assert.match(result.content[0].text, /chain-ok/);
+		assert.equal(result.details.sessions.length, 2);
+		assert.deepEqual(result.details.sessions.map((session: any) => session.ref), ["D1.1", "D1.2"]);
+		assert.match(result.content[0].text, /D1\.1 .*native Pi session:/);
+		const large = await app.tool.execute("large", { mode: "direct", role: "worker", name: "Large", task: "large-answer", access: "read" }, undefined, undefined, app.ctx);
+		assert.equal((await readFile(large.details.entries[0].answerFile, "utf8")).length, 6000);
+		assert.match(large.content[0].text, /Answer truncated/);
+		for (const session of [...result.details.sessions, ...large.details.sessions]) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("new native workflows apply config limits changed after startup", async () => {
+	await nativeEnvironment(async (agentDir) => {
+		const app = harness();
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const path = join(agentDir, "config", "pi-subagent", "config.json");
+		for (const turns of [3, 7]) {
+			await writeFile(path, JSON.stringify({ maxSubagents: 1, maxTurns: turns, maxTokens: 100, timeout: { idleMinutes: 1, maxMinutes: turns } }));
+			const result = await app.tool.execute(`limits-${turns}`, { role: "worker", name: "Budget", task: "report-budget", access: "read" }, undefined, undefined, app.ctx);
+			assert.equal(result.details.entries[0].status, "succeeded");
+			assert.deepEqual(JSON.parse(result.details.entries[0].summary), { maxTurns: turns, maxMs: turns * 60_000, maxTokens: 100 });
+			await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
+		}
+	});
+});
+
+test("native direct resumes matching Role only after lease scans", async () => {
+	await nativeEnvironment(async () => {
+		const app = harness({ lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const first = await app.tool.execute("one", { role: "worker", name: "One", task: "first-step", access: "read" }, undefined, undefined, app.ctx);
+		const next = await app.tool.execute("two", { role: "worker", name: "Two", task: "second-step first-answer", access: "read", continueFrom: "D1.1" }, undefined, undefined, app.ctx);
+		assert.equal(next.details.sessions[0].sessionFile, first.details.sessions[0].sessionFile);
+		assert.equal(next.details.entries[0].status, "succeeded");
+		await rm(dirname(first.details.sessions[0].sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("native writers hold competing admission, run serially, report changes, and release after lease proof", async (t) => {
+	await nativeEnvironment(async () => {
+		const cwd = await realpath(await mkdtemp(join(tmpdir(), "native-writer-")));
+		t.after(() => rm(cwd, { recursive: true, force: true }));
+		execFileSync("git", ["init", "-q", cwd]);
+		let scans = 0;
+		const app = harness({ cwd, lsof: async () => { scans++; return { code: 1, stdout: "", stderr: "", killed: false }; } });
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", tasks: [
+			{ role: "worker", name: "First", task: "short-delay write-checkout", access: "write", paths: ["owned.txt"] },
+			{ role: "worker", name: "Second", task: "second writer", access: "write" },
+		] };
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "writers", toolName: "delegate_task", input: params }, app.ctx), undefined);
+		await app.tool.execute("writers", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "writers" });
+		await waitFor(() => app.sessionEntries.some(({ customType }) => customType === "subagent-direct-native"));
+		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "competing", toolName: "edit", input: {} }, app.ctx)).block, true);
+		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "competing-writer", toolName: "delegate_task", input: params }, app.ctx)).block, true);
+		assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native").length, 1);
+		const intent = app.sessionEntries.findIndex(({ customType, data }) => customType === "subagent-direct-admission" && data.resources?.some((item: any) => item.kind === "native-intent"));
+		const saved = app.sessionEntries.findIndex(({ customType }) => customType === "subagent-direct-native");
+		assert.ok(intent >= 0 && intent < saved, "writer intent is recorded before launch");
+		await waitFor(() => app.sentMessages.length === 1);
+		const result = app.sentMessages[0]!.message.details;
+		assert.deepEqual(result.entries.map((entry: any) => entry.status), ["succeeded", "succeeded"]);
+		assert.deepEqual(result.entries[0].checkout.report.paths, [{ path: "owned.txt" }]);
+		assert.ok(scans >= 8, "each exited worker must pass two scans before subsequent work and release");
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined);
+		const receipt = app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1)!.data;
+		assert.equal(receipt.release, "proved");
+		for (const session of result.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("native writer failure and uncertain lease retain admission until guarded local cleanup", async () => {
+	await nativeEnvironment(async () => {
+		for (const failure of ["bad-completion", "failed-completion", "uncertain-lease", "bad-protocol"]) {
+			let uncertain = failure === "uncertain-lease";
+			const app = harness({ lsof: async () => uncertain ? { code: 2, stdout: "", stderr: "scan failed", killed: false } : { code: 1, stdout: "", stderr: "", killed: false } });
+			await app.handlers.get("session_start")!({}, app.ctx);
+			const params = { mode: "direct", tasks: [
+				{ role: "worker", name: "First", task: failure, access: "write" },
+				{ role: "worker", name: "Never", task: "must not launch", access: "write" },
+			] };
+			await app.handlers.get("tool_call")!({ toolCallId: "writer", toolName: "delegate_task", input: params }, app.ctx);
+			await app.tool.execute("writer", params, undefined, undefined, app.ctx);
+			app.handlers.get("tool_result")!({ toolCallId: "writer" });
+			await waitFor(() => app.sentMessages.length === 1);
+			assert.deepEqual(app.sentMessages[0]!.message.details.entries.map((entry: any) => entry.status), ["rejected", "skipped"]);
+			const details = app.sentMessages[0]!.message.details;
+			assert.equal(details.entries[0].tokens, 15);
+			assert.equal(details.entries[0].cost, 0.03);
+			assert.equal(details.cost, 0.03);
+			assert.equal(details.entries[1].tokens, undefined);
+			assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native").length, 1);
+			assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
+			const original = app.ctx.sessionManager.getBranch;
+			const cancel = { mode: "cancel", id: app.sentMessages[0]!.message.details.taskId };
+			app.ctx.sessionManager.getBranch = () => [];
+			app.handlers.get("session_tree")!({}, app.ctx);
+			await assert.rejects(app.tool.execute("foreign", cancel, undefined, undefined, app.ctx), /locally owned workflow/);
+			app.ctx.sessionManager.getBranch = original;
+			app.handlers.get("session_tree")!({}, app.ctx);
+			let menu = 0;
+			app.ctx.hasUI = true;
+			app.ctx.ui.select = async (_title, choices) => menu++ === 0 ? choices.find((choice) => choice.startsWith("  "))
+				: menu === 2 ? choices.find((choice) => choice.startsWith("Close/cancel")) : undefined;
+			await app.commands.get("subagent")!.handler("", app.ctx);
+			if (uncertain) {
+				assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "still-blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
+				uncertain = false; menu = 0;
+				await app.commands.get("subagent")!.handler("", app.ctx);
+			}
+			assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "released", toolName: "edit", input: {} }, app.ctx), undefined);
+			for (const session of app.sentMessages[0]!.message.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+		}
+	});
+});
+
+test("native cleanup keeps admission when the session scope changes during lease inspection", async () => {
+	await nativeEnvironment(async () => {
+		let app: ReturnType<typeof harness>;
+		let changed = false;
+		app = harness({ lsof: async () => {
+			if (!changed) { changed = true; await app.handlers.get("session_tree")!({}, app.ctx); }
+			return { code: 1, stdout: "", stderr: "", killed: false };
+		} });
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", role: "worker", name: "Scope", task: "failed-completion", access: "write" };
+		await app.handlers.get("tool_call")!({ toolCallId: "scope", toolName: "delegate_task", input: params }, app.ctx);
+		await app.tool.execute("scope", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "scope" });
+		await waitFor(() => app.sentMessages.length === 1);
+		let menu = 0;
+		app.ctx.hasUI = true;
+		app.ctx.ui.select = async (_title, choices) => menu++ === 0 ? choices.find((choice) => choice.startsWith("  "))
+			: menu === 2 ? choices.find((choice) => choice.startsWith("Close/cancel")) : undefined;
+		await app.commands.get("subagent")!.handler("", app.ctx);
+		assert.equal(changed, true);
+		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
+		assert.notEqual(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1)!.data.state, "released");
+		for (const session of app.sentMessages[0]!.message.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("native local cleanup terminates an exact live lease holder before release", { timeout: 30_000 }, async (t) => {
+	await nativeEnvironment(async () => {
+		const app = harness();
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", role: "worker", name: "Holder", task: "short-delay", access: "write" };
+		await app.handlers.get("tool_call")!({ toolCallId: "holder", toolName: "delegate_task", input: params }, app.ctx);
+		await app.tool.execute("holder", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "holder" });
+		await waitFor(() => app.sessionEntries.some(({ customType }) => customType === "subagent-direct-native"));
+		const session = app.sessionEntries.find(({ customType }) => customType === "subagent-direct-native")!.data;
+		const child = spawn(process.execPath, ["-e", 'require("node:fs").openSync(process.argv[1], "r"); console.log("ready"); setInterval(() => {}, 1000)', session.leasePath], { stdio: ["ignore", "pipe", "pipe"] });
+		const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+		t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exited; await rm(dirname(session.sessionFile), { recursive: true, force: true }); });
+		await new Promise<void>((resolve, reject) => { child.once("error", reject); child.stdout.once("data", () => resolve()); });
+		await waitFor(() => app.sentMessages.length === 1);
+		assert.equal(app.sentMessages[0]!.message.details.entries[0].status, "rejected");
+		assert.match(app.sentMessages[0]!.message.content, /lease still has process holders/);
+		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
+		let menu = 0;
+		app.ctx.hasUI = true;
+		app.ctx.ui.select = async (_title, choices) => menu++ === 0 ? choices.find((choice) => choice.startsWith("  "))
+			: menu === 2 ? choices.find((choice) => choice.startsWith("Close/cancel")) : undefined;
+		await app.commands.get("subagent")!.handler("", app.ctx);
+		await exited;
+		assert.equal(child.signalCode, "SIGTERM");
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined);
+	});
+});
+
+test("standalone native Pi performs an authorized write and releases its journal", { timeout: 30_000 }, async (t) => {
+	await nativeEnvironment(async (agentDir) => {
+		await writeFile(join(agentDir, "config", "pi-subagent", "worker.md"), `---\nname: worker\ndescription: Writer\ntools: [bash]\nextensions: []\nskills: []\n---\nExecute the authorized command.\n`);
+		const cwd = await realpath(await mkdtemp(join(tmpdir(), "native-real-writer-")));
+		t.after(() => rm(cwd, { recursive: true, force: true }));
+		execFileSync("git", ["init", "-q", cwd]);
+		const requests: any[] = [];
+		const server = createServer(async (request, response) => {
+			let body = "";
+			for await (const chunk of request) body += chunk;
+			const input = JSON.parse(body); requests.push(input);
+			const used = input.messages.some((message: any) => message.role === "tool");
+			const delta = used ? { content: JSON.stringify({ outcome: "succeeded", answer: "Wrote owned.txt." }) }
+				: { tool_calls: [{ index: 0, id: "write", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "printf owned > owned.txt" }) } }] };
+			response.writeHead(200, { "content-type": "text/event-stream" });
+			response.end(`data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", created: 0, model: model.id, choices: [{ index: 0, delta, finish_reason: used ? "stop" : "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+		const address = server.address() as { port: number };
+		const nativeModel = { ...model, api: "openai-completions", baseUrl: `http://127.0.0.1:${address.port}/v1` };
+		await writeFile(join(agentDir, "models.json"), JSON.stringify({ providers: { test: { api: nativeModel.api, baseUrl: nativeModel.baseUrl, apiKey: "test", models: [{ id: model.id }] } } }));
+		process.argv[1] = join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle", "cli.js");
+		const app = harness({ cwd, availableModels: [nativeModel], currentModel: nativeModel });
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", role: "worker", name: "Write", task: "Write owned.txt", access: "write", paths: ["owned.txt"] };
+		await app.handlers.get("tool_call")!({ toolCallId: "real-writer", toolName: "delegate_task", input: params }, app.ctx);
+		const result = await app.tool.execute("real-writer", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "real-writer" });
+		assert.equal(result.details.outcome, "completed", result.content[0].text);
+		assert.equal(result.details.recovery, undefined, result.content[0].text);
+		assert.equal(await readFile(join(cwd, "owned.txt"), "utf8"), "owned");
+		assert.deepEqual(result.details.entries[0].checkout.report.paths, [{ path: "owned.txt" }]);
+		assert.match(await readFile(result.details.sessions[0].sessionFile, "utf8"), /"role":"toolResult"/);
+		assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1)!.data.release, "proved");
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined);
+		assert.equal(requests.length, 2);
+		await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("native direct sends one session-bound follow-up and cancels on shutdown", async () => {
+	await nativeEnvironment(async () => {
+		const app = harness();
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const started = await app.tool.execute("async", { role: "worker", name: "Inspect", task: "first-step", access: "read" }, undefined, undefined, app.ctx);
+		assert.match(started.content[0].text, /Native direct read started/);
+		await waitFor(() => app.sentMessages.length === 1);
+		assert.match(app.sentMessages[0].message.content, /first-answer/);
+		const sessions = app.sentMessages[0].message.details.sessions;
+		await app.tool.execute("cancel", { role: "worker", name: "Wait", task: "delay-worker", access: "read" }, undefined, undefined, app.ctx);
+		await waitFor(() => app.sessionEntries.some((entry) => entry.customType === "subagent-direct-native" && entry.data.taskId !== started.details.taskId));
+		await app.handlers.get("session_shutdown")!({}, app.ctx);
+		assert.equal(app.sentMessages.length, 1);
+		for (const entry of app.sessionEntries.filter((item) => item.customType === "subagent-direct-native")) await rm(dirname(entry.data.sessionFile), { recursive: true, force: true });
+		assert.equal(sessions.length, 1);
+	});
+});
+
+test("native direct runs real Pi against a local model and persists exact session evidence", { timeout: 30_000 }, async (t) => {
+	await nativeEnvironment(async (agentDir) => {
+		const requests: any[] = [];
+		const server = createServer(async (request, response) => {
+			let body = "";
+			for await (const chunk of request) body += chunk;
+			requests.push(JSON.parse(body));
+			response.writeHead(200, { "content-type": "text/event-stream" });
+			response.end(`data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", created: 0, model: model.id, choices: [{ index: 0, delta: { content: "native exact answer" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+		const address = server.address() as { port: number };
+		const nativeModel = { ...model, api: "openai-completions", baseUrl: `http://127.0.0.1:${address.port}/v1` };
+		await writeFile(join(agentDir, "models.json"), JSON.stringify({ providers: { test: { api: nativeModel.api, baseUrl: nativeModel.baseUrl, apiKey: "test", models: [{ id: model.id }] } } }));
+		process.argv[1] = join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle", "cli.js");
+		const app = harness({ availableModels: [nativeModel], currentModel: nativeModel,
+			lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const result = await app.tool.execute("real", { role: "worker", name: "Real Pi", task: "Return a short answer", access: "read" }, undefined, undefined, app.ctx);
+		assert.equal(result.details.outcome, "completed", result.content[0].text);
+		assert.match(result.content[0].text, /native exact answer/);
+		assert.match(await readFile(result.details.sessions[0].sessionFile, "utf8"), /native exact answer/);
+		assert.equal(requests.length, 1);
+		assert.match(JSON.stringify(requests[0].messages), /Declared access: read/);
+		const continued = await app.tool.execute("real-followup", { role: "worker", name: "Follow up", task: "Continue the earlier answer", access: "read", continueFrom: "D1.1" }, undefined, undefined, app.ctx);
+		assert.equal(continued.details.outcome, "completed", continued.content[0].text);
+		assert.equal(continued.details.sessions[0].sessionFile, result.details.sessions[0].sessionFile);
+		assert.match(JSON.stringify(requests[1].messages), /native exact answer/);
+		await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("native parallel preserves order and rejects continuation while a lease is held", async () => {
+	await nativeEnvironment(async () => {
+		let held = false;
+		const app = harness({ lsof: async () => held ? { code: 0, stdout: "p123\nf10\n", stderr: "", killed: false } : { code: 1, stdout: "", stderr: "", killed: false } });
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const result = await app.tool.execute("parallel", { mode: "direct", tasks: [
+			{ role: "worker", name: "One", task: "first-step", access: "read" },
+			{ role: "worker", name: "Two", task: "first-step", access: "read" },
+		] }, undefined, undefined, app.ctx);
+		assert.deepEqual(result.details.entries.map((entry: any) => [entry.name, entry.status]), [["One", "succeeded"], ["Two", "succeeded"]]);
+		held = true;
+		const blocked = await app.tool.execute("held", { role: "worker", name: "Again", task: "more", access: "read", continueFrom: "D1.1" }, undefined, undefined, app.ctx);
+		assert.equal(blocked.details.outcome, "failed");
+		assert.match(blocked.content[0].text, /lease still has process holders/);
+		assert.equal(blocked.details.sessions.length, 0);
+		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("native direct suppresses an old branch follow-up", async () => {
+	await nativeEnvironment(async () => {
+		const app = harness();
+		await app.handlers.get("session_start")!({}, app.ctx);
+		await app.tool.execute("old", { role: "worker", name: "Old", task: "short-delay", access: "read" }, undefined, undefined, app.ctx);
+		await waitFor(() => app.sessionEntries.some((entry) => entry.customType === "subagent-direct-native"));
+		const session = app.sessionEntries.find((entry) => entry.customType === "subagent-direct-native")!.data.sessionFile;
+		app.handlers.get("session_tree")!({}, app.ctx);
+		await waitFor(() => { try { return readFileSync(session, "utf8").includes("first-answer"); } catch { return false; } });
+		await app.handlers.get("session_shutdown")!({}, app.ctx);
+		assert.equal(app.sentMessages.length, 0);
+		await rm(dirname(session), { recursive: true, force: true });
+	});
+});
+
+test("native direct can be cancelled from the subagent menu", async () => {
+	await nativeEnvironment(async () => {
+		const app = harness();
+		await app.handlers.get("session_start")!({}, app.ctx);
+		await app.tool.execute("menu", { role: "worker", name: "Wait", task: "delay-worker", access: "read" }, undefined, undefined, app.ctx);
+		await waitFor(() => app.sessionEntries.some((entry) => entry.customType === "subagent-direct-native"));
+		const session = app.sessionEntries.find((entry) => entry.customType === "subagent-direct-native")!.data.sessionFile;
+		let menu = 0;
+		app.ctx.hasUI = true;
+		app.ctx.ui.select = async (_title, choices) => menu++ === 0 ? choices.find((choice) => choice.startsWith("  "))
+			: menu === 2 ? choices.find((choice) => choice.startsWith("Close/cancel")) : undefined;
+		await app.commands.get("subagent")!.handler("", app.ctx);
+		assert.equal(app.pendingResult(), false);
+		assert.equal(app.sentMessages.filter(({ message }) => message.customType === "subagent-direct-result").length, 0);
+		await rm(dirname(session), { recursive: true, force: true });
+	});
+});
+
+test("a blocked native read cannot launch its dependent writer", async () => {
+	await nativeEnvironment(async () => {
+		const app = harness();
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", chain: [
+			{ role: "worker", name: "Read", task: "return a plain answer", access: "read" },
+			{ role: "worker", name: "Write", task: "act on {previous}", access: "write" },
+		] };
+		await app.handlers.get("tool_call")!({ toolCallId: "mixed", toolName: "delegate_task", input: params }, app.ctx);
+		const result = await app.tool.execute("mixed", params, undefined, undefined, app.ctx);
+		assert.deepEqual(result.details.entries.map((entry: any) => entry.status), ["rejected", "skipped"]);
+		assert.match(result.content[0].text, /JSON completion/);
+		assert.equal(result.details.sessions.length, 1);
+		assert.match(await readFile(result.details.sessions[0].sessionFile, "utf8"), /Declared access: read/);
+		await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("native cancellation recovers evidence after a pre-launch append failure", async () => {
+	await nativeEnvironment(async () => {
+		let fail = true;
+		const app = harness({ onAppendEntry: (kind) => {
+			if (kind === "subagent-direct-native" && fail) { fail = false; throw new Error("record unavailable"); }
+		} });
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", role: "worker", name: "Check", task: "write", access: "write" };
+		await app.handlers.get("tool_call")!({ toolCallId: "writer", toolName: "delegate_task", input: params }, app.ctx);
+		const started = await app.tool.execute("writer", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "writer" });
+		await waitFor(() => app.sentMessages.length === 1);
+		const cancel = { mode: "cancel", id: started.details.taskId };
+		const result = await app.tool.execute("close", cancel, undefined, undefined, app.ctx);
+		assert.equal(result.details.outcome, "cancelled");
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "edit-after", toolName: "edit", input: {} }, app.ctx), undefined);
+		for (const entry of app.sessionEntries.filter((item) => item.customType === "subagent-direct-native")) await rm(dirname(entry.data.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("native Close releases a writer after confirmed process creation failure", async (t) => {
+	await nativeEnvironment(async () => {
+		const root = await realpath(await mkdtemp(join(tmpdir(), "subagent-spawn-")));
+		t.after(() => rm(root, { recursive: true, force: true }));
+		const cwd = join(root, "checkout");
+		await mkdir(cwd);
+		const app = harness({ cwd, onAppendEntry: (kind) => {
+			if (kind === "subagent-direct-native") renameSync(cwd, join(root, "moved"));
+		}, lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", role: "worker", name: "Spawn", task: "write", access: "write" };
+		await app.handlers.get("tool_call")!({ toolCallId: "spawn", toolName: "delegate_task", input: params }, app.ctx);
+		const result = await app.tool.execute("spawn", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "spawn" });
+		await waitFor(() => app.sentMessages.length === 1);
+		assert.equal(app.sentMessages[0].message.details.outcome, "failed");
+		assert.match(app.sentMessages[0].message.content, /ENOENT/);
+		await mkdir(cwd);
+		const cancel = await app.tool.execute("close", { mode: "cancel", id: result.details.taskId }, undefined, undefined, app.ctx);
+		assert.equal(cancel.details.outcome, "cancelled");
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "edit-after", toolName: "edit", input: {} }, app.ctx), undefined);
+		for (const entry of app.sessionEntries.filter((item) => item.customType === "subagent-direct-native")) await rm(dirname(entry.data.sessionFile), { recursive: true, force: true });
+	});
+});
+
+
+test("native Close releases a chain when the preceding answer cannot enter the next process argument", async () => {
+	await nativeEnvironment(async () => {
+		const app = harness({ lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", chain: [
+			{ role: "worker", name: "First", task: "null-in-answer", access: "write" },
+			{ role: "worker", name: "Second", task: "inspect {previous}", access: "write" },
+		] };
+		await app.handlers.get("tool_call")!({ toolCallId: "chain", toolName: "delegate_task", input: params }, app.ctx);
+		const started = await app.tool.execute("chain", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "chain" });
+		await waitFor(() => app.sentMessages.length === 1);
+		const { details } = app.sentMessages[0].message;
+		assert.deepEqual(details.entries.map((entry: any) => entry.status), ["succeeded", "rejected"]);
+		assert.match(app.sentMessages[0].message.content, /NUL bytes/);
+		await app.tool.execute("cancel", { mode: "cancel", id: started.details.taskId }, undefined, undefined, app.ctx);
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "edit-after", toolName: "edit", input: {} }, app.ctx), undefined);
+		for (const session of details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 	});
 });

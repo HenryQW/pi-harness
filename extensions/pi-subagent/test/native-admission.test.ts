@@ -531,3 +531,42 @@ test("legacy partial, mismatched, recovered and allocation evidence has no inven
 		assert.equal(await h.call("read", "read"), undefined);
 	});
 });
+
+test("native writer intent survives host reload and remains available to the human reconciler", async (t) => {
+	const h = await native(t);
+	const taskId = "native-crash";
+	const record = { ...savedHold(h, taskId), proof: "unproved", resources: [{ kind: "native-intent", entryId: "writer:0", role: "worker", turn: "turn",
+		cwd: h.root, sessionFile: `${h.root}/worker/session.jsonl`, leasePath: `${h.root}/worker/process.lease`,
+		leaseIdentity: { device: "1", inode: "2", birth: "3", parentDevice: "1", parentInode: "4", parentBirth: "5" } }] };
+	h.api.appendEntry("subagent-direct-admission", record);
+	await h.session.reload();
+	assert.equal((await h.call("after-crash"))?.block, true);
+	await assert.rejects(checkoutAdmission(h.api).reserve("competing-writer", h.secondary), /active writer/);
+	const report = await reviewRecovery(h, taskId, { override: true });
+	assert.ok(report.reports.some((text) => text.includes("worker termination remains unproved")));
+	await h.session.reload();
+	assert.equal(await h.call("after-human-release"), undefined);
+});
+
+test("native writer proved release replays with its exact saved intent", async (t) => {
+	const h = await native(t, true);
+	await h.call("writer", "delegate_task", { access: "write" });
+	const release = h.hold();
+	const intent = { kind: "native-intent", entryId: "writer:0", role: "worker", turn: "turn", cwd: h.root,
+		sessionFile: `${h.root}/worker/session.jsonl`, leasePath: `${h.root}/worker/process.lease`,
+		leaseIdentity: { device: "1", inode: "2", birth: "3", parentDevice: "1", parentInode: "4", parentBirth: "5" } };
+	release.effect(intent);
+	assert.throws(release, /saved termination evidence/);
+	h.api.appendEntry("subagent-direct-native", { ...intent, taskId: "direct-test" });
+	release();
+	assert.ok((await readFile(h.manager.getSessionFile()!, "utf8")).includes('"kind":"native-intent"'));
+	await h.session.reload();
+	assert.equal(await h.call("after-release"), undefined);
+});
+
+test("a standalone read record permits edits after a host reload", async (t) => {
+	const h = await native(t, true);
+	h.api.appendEntry("subagent-direct-native", { taskId: "read-only", entryId: "reader:0", access: "read" });
+	await h.session.reload();
+	assert.equal(await h.call("edit-after-read"), undefined);
+});

@@ -3,7 +3,7 @@
 `pi-subagent` owns both delegation paths behind `delegate_task`:
 
 ```text
-                         ┌─ direct ─── authorized shared-checkout Herdr tab
+                         ┌─ direct ─── shared checkout, native Pi or Herdr tab
 request + Role + route ──┤
                          └─ isolated ─ Herdr worktree, checked candidate, durable state
 ```
@@ -16,7 +16,7 @@ Main chooses the mode from your request. You do not need to select one. Words su
 
 | Mode | Request that triggers it | Checkout behavior |
 | --- | --- | --- |
-| `direct` | Bounded research, review, or explicitly authorized writes and commits in the shared checkout | Opens Herdr tabs without focus in Main's current workspace. Creates no worktree. |
+| `direct` | Bounded research, review, or explicitly authorized writes and commits in the shared checkout | Runs native Pi workers outside Herdr. In Herdr, opens worker tabs without focus. Creates no worktree. |
 | `isolated` | Implementation or a checked task graph | Runs changesets in owned Herdr worktrees. Main selects, validates, and promotes exact candidates. |
 
 Keep trivial mechanically verifiable work in Main. Keep tightly coupled changes under one owner. Do not split them by file count.
@@ -86,6 +86,10 @@ Set `"dryRun": true` on a direct or isolated `delegate_task` request to check it
 The result is a bounded plan. It shows each task's Role, resolved `provider/model`, thinking level, access or kind, dependencies, and checks. An isolated plan also shows the final checks. The dry run makes no Herdr call, Herdr tab, session record, saved state, worktree, lease, checkout admission, or follow-up. The plan lists each check it cannot do without such an effect as `Not checked: <reason>`. Examples are the Herdr host preflight, checkout admission, and the stop of a continued agent.
 
 Read requests skip checkout admission and return plain text. Parallel `tasks` run concurrently up to `maxSubagents`; chains stay ordered. The extension does not enforce `read`. Results stay in request order.
+
+Outside Herdr, direct mode uses a native Pi child. Before a write starts, Main saves its session and process lease identity in the admission journal. A write batch runs serially. Release requires the observed child exit and two empty scans of the original lease. Failed work retains admission until explicit cleanup. After a restart, `/subagent` provides journal recovery.
+
+Native workers save a private Pi session and process lease. To continue a native worker, Main must have observed its process exit in this Pi process. The Role, checkout and last saved turn must match. Two lease scans must be empty. An interrupted turn can resume after these checks. Continuation after a Pi restart is unavailable. Use `{"mode":"cancel","id":"<exact workflow ID>"}` to stop locally owned work on the current branch. The `/subagent` menu also provides Close. Cancellation does not prove that detached descendants stopped.
 
 Direct tasks use the declared tools, extensions, Skills, and MCP servers of the selected Role, including resources that can write. Authorization comes from your request and Main's bounded task packet, not from the capabilities of the Role. Name the permitted paths, actions, and exclusions. Preserve unrelated edits and staged changes. Authorize commits or external actions explicitly.
 
@@ -166,7 +170,7 @@ Admission coordinates only this Main's Pi calls. Other Pi sessions and external 
 
 ### Continue or stop one direct worker
 
-Main can continue a finished direct worker, so it does not have to start a new one. It adds `continueFrom` with the reference of the worker, such as `"continueFrom": "D7.1"`, to any single, parallel, or chain task. It uses the same `role` that the worker ran with. The worker resumes its saved Pi session in a new Herdr tab without focus, so it keeps its earlier context.
+Main can continue a finished direct worker, so it does not have to start a new one. It adds `continueFrom` with the reference of the worker, such as `"continueFrom": "D7.1"`, to any single, parallel, or chain task. It uses the same `role` that the worker ran with. In Herdr, the worker resumes its saved Pi session in a new tab without focus, so it keeps its earlier context. Outside Herdr, it resumes in a native Pi process after the checks above.
 
 The new tab gets a new agent name and reference. Its record points to the same session and private lease file. The launch handle and the result say `continued from D7.1`. Access, admission, write rules, and model routes are the same as for a new task.
 
@@ -188,15 +192,17 @@ If the extension cannot prove termination of the stopped worker, the workflow ke
 
 The extension retrieves each final answer from its exact Pi session file, not its possibly truncated screen. Idle, blocked, unknown, or malformed answers fail with recoverable tab and session identities. No whole-run deadline applies.
 
-The tasks in a request share a 40 KiB inline answer budget. Each worker prompt states its share. A longer exact answer is still a success. The result shows a UTF-8-safe prefix and a truncation marker. The marker gives the path of a private `answer-<turn>.md` file beside the session file, which holds the full answer. For a write task, the budget applies to the `answer` field of the completion object. A chain step receives the full answer of the previous step in `{previous}`; the budget applies only to the result for Main. The result details keep `answerFile` for each full-answer file. Recovery text includes these paths outside the output limit, even when checkout notes remove the inline link.
+The tasks in a request share a 4 KiB inline answer budget. Each worker prompt states its share. A longer exact answer is still a success. The result shows a UTF-8-safe prefix and a truncation marker. The recovery section links to a private `answer-<turn>.md` file beside the session file, which holds the full answer. For a write task, the budget applies to the `answer` field of the completion object. A chain step receives the full answer of the previous step in `{previous}`; the budget applies only to the result for Main. The result details keep `answerFile` for each full-answer file. Recovery text includes these paths outside the output limit, even when checkout notes fill the result. A one-line answer that fits the status summary appears only once.
 
 Herdr accepts prompt text as one command argument. To stay below the operating system's argument limit, a task packet above 64 KiB uses a private, exclusively created `task-<turn>.md` file beside the session file. This packet includes the full chain context. The worker prompt requires the Role's `read` tool to read all parts with line offsets before work starts. Pi's native `read` can return a line of exactly 50 KiB (51,200 bytes), but not a longer line. If any packet line is longer, or `read` is absent, the worker uses the Role's `bash` tool. If a line is too long and `bash` is absent, the task fails before tab creation with the read limit and a request for `bash` or shorter lines. A Role with neither tool also fails before tab creation; the extension adds no tool. The task file stays available for recovery.
 
-The tool returns a task ID and the first Herdr tab after launch, not the answer. The extension observes each worker and sends one result to Main when the workflow finishes. If Main is busy, Pi queues the result after the current turn. If Main is idle, the result starts a turn. The extension does not report a blocked, stalled, or unknown result as success.
+In interactive and RPC modes, the tool returns a task ID. Herdr also returns the first verified tab. Native Pi returns the handle before the first worker starts. In these modes the extension observes each worker and sends one result to Main when the workflow finishes. If Main is busy, Pi queues the result after the current turn. If Main is idle, the result starts a turn. The extension does not report a blocked, stalled, or unknown result as success.
 
 In the result, each launched worker has a line with its model, thinking level, measured task tokens, cost, and elapsed time. For example: `✓ [1/2] Check · worker · provider/model · thinking high · 1.5k tok · $0.12 · 42s`. The first line also shows the request total, such as `total $0.12`. Unknown and zero cost are not shown. If Pi recorded no usage, the line shows `tokens unknown`. Failed and stopped workers show the usage that the extension measured until they ended. A worker that the extension skipped before launch shows no usage.
 
 The result details contain the same values in each entry as `model`, `thinkingLevel`, `tokens`, `cost`, and `elapsedMs`, and the request total as `cost`. When a value is unknown, its field is absent. If a task fails after its worker produced text, the result keeps a bounded excerpt marked as partial output. This excerpt is never success.
+
+In print and JSON modes the direct tool waits for completion and returns the result inline.
 
 Every worker result delivered to Main starts with a header. The header states that the text is the output of the worker and carries no user authority. The extension inserts a backslash in text that imitates harness framing. Examples are `<system-reminder>`-style tags and lines that start with `Human:` or `Assistant:`. Nothing else changes. Isolated status and follow-up answer previews use the same header.
 
@@ -707,3 +713,17 @@ Worktree finalization returns one of:
 - `recovery`: cleanup or measurement needs deliberate action and reports only proved fields.
 
 No cleanup path uses `git clean`, force deletion, hidden fallback to Main, or deletion of unproved work. The one exception is user-confirmed discard: after the user selects **Close and delete worktrees (discard work)** in `/subagent` and confirms, it force-removes the reviewed owned worktrees.
+
+### Moving delegation from Billion Context
+
+Use `delegate_task` with the fields `role`, `name`, `task`, and `access`. Use one request for independent tasks. Use `chain` when a later worker needs the preceding answer. Keep small mechanical operations in Main.
+
+| Previous agent | Pi Subagent role |
+| --- | --- |
+| researcher | scout |
+| worker | implementer |
+| reviewer | reviewer |
+| planner | planner |
+| oracle | oracle |
+
+An explicit `modelClass` selects the profile for one launch. Otherwise the Role's frontmatter and its native task assignment apply. A built-in Role inherits its previous Billion Context profile assignment when no native assignment exists. For continued work, use the returned worker reference in `continueFrom`. A workflow ID identifies a request for cancellation. A private session path provides evidence.
