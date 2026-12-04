@@ -104,6 +104,55 @@ test("executor acquires FIFO permits before prepare without consuming child dead
 	assert.deepEqual(calls, [1, 2, 3]);
 });
 
+test("workflow limits share FIFO admission across overlapping budgets", async (t) => {
+	const cwd = await useRunner(t, successfulRunner);
+	const pool = createEphemeralSubagentExecutor({ maxConcurrency: 2, timeout });
+	const serial = pool.withLimits({ maxConcurrency: 1, timeout });
+	const started: string[] = [];
+	const release: Array<() => void> = [];
+	const run = (worker: EphemeralSubagentExecutor, name: string) => worker.run({ prepare: async () => {
+		started.push(name);
+		await new Promise<void>((resolve) => release.push(resolve));
+		return prepared(cwd);
+	} });
+	const first = run(pool, "first");
+	const second = run(pool, "second");
+	const third = run(serial, "serial");
+	const fourth = run(pool, "last");
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.deepEqual(started, ["first", "second"]);
+	release[0]!();
+	await first;
+	assert.deepEqual(started, ["first", "second"]);
+	release[1]!();
+	await second;
+	assert.deepEqual(started, ["first", "second", "serial"]);
+	release[2]!();
+	await third;
+	assert.deepEqual(started, ["first", "second", "serial", "last"]);
+	release[3]!();
+	await fourth;
+});
+
+test("pre-spawn process-end observer failures keep their type and release admission", async (t) => {
+	const cwd = await useRunner(t, successfulRunner);
+	const pool = executor();
+	const cause = new Error("observer failed");
+	for (const preparationFails of [true, false]) {
+		const controller = new AbortController();
+		await assert.rejects(pool.run({
+			signal: controller.signal,
+			prepare: async () => {
+				if (preparationFails) throw new Error("preparation failed");
+				controller.abort();
+				return prepared(cwd);
+			},
+			onProcessEnd: (reason) => { assert.equal(reason, "not-started"); throw cause; },
+		}), (error) => error instanceof EphemeralSubagentError && error.code === "callback" && error.cause === cause);
+	}
+	assert.equal((await pool.run({ prepare: async () => prepared(cwd) })).outcome, "success");
+});
+
 test("executor can omit elapsed-time expiry while preserving its child budget", async (t) => {
 	const cwd = await useRunner(t, `const budget = JSON.parse(process.env.${EXECUTION_BUDGET_ENV});
 console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(budget.maxMs) }], stopReason: "stop" } }));`);

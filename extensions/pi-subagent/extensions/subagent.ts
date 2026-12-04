@@ -210,12 +210,13 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	// A disabled config blocks each delegation; the executor still needs finite limits.
 	const initialPolicy = resolveExecutionPolicy(configStore.path, loadedConfig.status === "ok" ? loadedConfig
 		: { status: "ok", source: loadedConfig.source, value: DEFAULT_SUBAGENT_CONFIG, issues: [] });
-	const executor = createEphemeralSubagentExecutor({
-		maxConcurrency: initialPolicy.maxSubagents,
-		maxTurns: initialPolicy.maxTurns,
-		maxTokens: initialPolicy.maxTokens,
-		timeout: { idleMs: initialPolicy.childIdleMs, maxMs: initialPolicy.childMaxMs },
+	const executorLimits = (policy: ExecutionPolicySnapshot) => ({
+		maxConcurrency: policy.maxSubagents,
+		maxTurns: policy.maxTurns,
+		maxTokens: policy.maxTokens,
+		timeout: { idleMs: policy.childIdleMs, maxMs: policy.childMaxMs },
 	});
+	const executor = createEphemeralSubagentExecutor(executorLimits(initialPolicy));
 	// The isolated runner reads the policy lazily without a context, so each read reports through the session's.
 	let latestCtx: ExtensionContext | undefined;
 	const currentPolicy = (): ExecutionPolicySnapshot => {
@@ -852,7 +853,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		const selected = workflow.repositories ? await resolveWorkspaceScope(ctx.cwd, workflow.repositories, signal) : undefined;
 		const catalog = loadRoleCatalog();
 		for (const delegation of workflow.delegations) findRole(catalog, delegation.role);
-		currentPolicy();
+		const policy = currentPolicy();
 		const sources = new Map<number, NativeSession>();
 		const records = ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "custom" && entry.customType === "subagent-direct-native" && entry.data ? [entry.data as NativeSession & { ref: string }] : []);
 		for (const [index, delegation] of workflow.delegations.entries()) {
@@ -888,6 +889,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			}
 			return { content: [{ type: "text" as const, text: capOutput(`Dry run passed: native direct ${workflow.mode} ${writes ? "write" : "read"} request. No worker or session was created.\n${plans.map((plan) => `${plan.name} · ${plan.role} · ${plan.model} · thinking ${plan.thinkingLevel}`).join("\n")}\nNot checked: process launch, exact answer, and chain packets after substitution.`) }], details: { dryRun: true, mode: workflow.mode, entries: plans } };
 		}
+		const workflowExecutor = executor.withLimits(executorLimits(policy));
 		const entries = identifyWorkflowEntries(toolCallId, workflow);
 		const states = new Map<string, WorkflowTransportEntry>(entries.map(({ id, index, delegation }) => [id, { id, index, role: delegation.role, name: delegation.name, status: "pending" }]));
 		const sessions = new Map<string, NativeSession>();
@@ -986,7 +988,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 					try {
 						const source = sources.get(entry.index);
 						if (source) await verifySource(source);
-						const output = await runNativeDirect({ executor, signal: controller.signal, cwd: ctx.cwd, role: entry.delegation.role, source, write: entry.delegation.access === "write", requireSuccess: writes,
+						const output = await runNativeDirect({ executor: workflowExecutor, signal: controller.signal, cwd: ctx.cwd, role: entry.delegation.role, source, write: entry.delegation.access === "write", requireSuccess: writes,
+							onUsage: (usage) => { states.set(entry.id, { ...states.get(entry.id)!, tokens: usage.totalTokens, cost: usage.cost.total }); },
 							onProcessEnd: (reason) => {
 								const session = sessions.get(entry.id);
 								if (!session) return;
@@ -1019,7 +1022,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 						const saved = sessions.get(entry.id)!;
 						if (writes) await prove(saved, () => current() && directTasks.get(taskId) === local);
 						const checkout = selected && selectedBefore ? { kind: "repositories" as const, notes: Object.fromEntries(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await checkoutNote(repo.root, selectedBefore!.get(name), writes)] as const))) } : await checkoutNote(ctx.cwd, before, writes, entry.delegation.paths);
-						states.set(entry.id, { ...states.get(entry.id)!, status: "succeeded", assistantOutput: output.inline, ...(output.answerFile ? { answerFile: output.answerFile } : {}), ...(output.usage ? { tokens: output.usage.totalTokens, cost: output.usage.cost.total } : {}), elapsedMs: Date.now() - started, ...(checkout ? { checkout } : {}) });
+						states.set(entry.id, { ...states.get(entry.id)!, status: "succeeded", assistantOutput: output.inline, ...(output.answerFile ? { answerFile: output.answerFile } : {}), elapsedMs: Date.now() - started, ...(checkout ? { checkout } : {}) });
 						return output.text;
 					} catch (error) {
 						const checkout = selected && selectedBefore ? { kind: "repositories" as const, notes: Object.fromEntries(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await checkoutNote(repo.root, selectedBefore!.get(name), writes)] as const))) } : await checkoutNote(ctx.cwd, before, writes, entry.delegation.paths);

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { PreparedRoleLaunch } from "@henryqw/pi-subagent";
 import { exactDirectAnswer, directTaskReader } from "../dist/direct-herdr.js";
 import { materializeTransientLaunch } from "../dist/launch-runtime.js";
-import { utf8Prefix, type EphemeralSubagentExecutor } from "../dist/ephemeral.js";
+import { EphemeralSubagentError, utf8Prefix, type EphemeralSubagentExecutor } from "../dist/ephemeral.js";
 import { PI_SUBAGENT_PROCESS_LEASE, processLeaseIdentity, type ProcessLeaseIdentity } from "../dist/process-lease.js";
 
 export type NativeSession = { sessionFile: string; leasePath: string; leaseIdentity: ProcessLeaseIdentity; turn: string; cwd: string; role: string };
@@ -24,7 +24,8 @@ export async function runNativeDirect(input: {
 	prepare: () => Promise<PreparedRoleLaunch>;
 	source?: NativeSession;
 	onSession: (session: NativeSession) => void;
-}): Promise<{ text: string; inline: string; answerFile?: string; usage?: { totalTokens: number; cost: { total: number } } }> {
+	onUsage: (usage: { totalTokens: number; cost: { total: number } }) => void;
+}): Promise<{ text: string; inline: string; answerFile?: string }> {
 	let transient: Awaited<ReturnType<typeof materializeTransientLaunch>> | undefined;
 	let session!: NativeSession;
 	let prompt = "";
@@ -57,15 +58,19 @@ export async function runNativeDirect(input: {
 			input.onSession(session);
 			return { launch: { args: [...args, "--session", session.sessionFile], env: { ...prepared.env, [PI_SUBAGENT_PROCESS_LEASE]: leasePath } }, task: prompt.slice(6), cwd: input.cwd };
 		} });
+		if (result.usage) input.onUsage(result.usage);
 		if (result.outcome !== "success") throw new Error(result.errorMessage || result.stderr || `Native Pi exited with ${result.exitCode} (${result.stopReason ?? "unknown"}).`);
 		const info = await stat(session.sessionFile);
 		if (info.size > 16 * 1024 * 1024) throw new Error(`Native Pi session exceeds 16 MiB; inspect ${session.sessionFile}.`);
 		const text = exactDirectAnswer(await readFile(session.sessionFile, "utf8"), prompt, input.requireSuccess);
 		const bytes = Buffer.byteLength(text);
-		if (bytes <= input.answerBytes) return { text, inline: text, usage: result.usage };
+		if (bytes <= input.answerBytes) return { text, inline: text };
 		const answerFile = join(dirname(session.sessionFile), `answer-${session.turn}.md`);
 		await writeFile(answerFile, text, { flag: "wx", mode: 0o600 });
-		return { text, inline: `${utf8Prefix(text, input.answerBytes)}\n\n[Answer truncated to ${input.answerBytes} of ${bytes} bytes; full answer saved]`, answerFile, usage: result.usage };
+		return { text, inline: `${utf8Prefix(text, input.answerBytes)}\n\n[Answer truncated to ${input.answerBytes} of ${bytes} bytes; full answer saved]`, answerFile };
+	} catch (error) {
+		if (error instanceof EphemeralSubagentError && error.usage) input.onUsage(error.usage);
+		throw error;
 	} finally {
 		if (transient) await transient.cleanup();
 	}

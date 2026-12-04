@@ -231,69 +231,74 @@ function validatePrepared(value: unknown): Awaited<ReturnType<EphemeralSubagentR
  * Creates a bounded ephemeral executor for callers already running inside Pi.
  * It reuses the active Pi process invocation; it does not resolve a standalone Pi installation.
  */
-export function createEphemeralSubagentExecutor(options: EphemeralSubagentExecutorOptions): EphemeralSubagentExecutor {
+export function createEphemeralSubagentExecutor(options: EphemeralSubagentExecutorOptions): EphemeralSubagentExecutor & {
+	withLimits(options: EphemeralSubagentExecutorOptions): EphemeralSubagentExecutor;
+} {
 	const validated = validateOptions(options);
 	if (process.env.PI_CODING_AGENT !== "true" || (process.title !== "pi" && process.title !== "pi-rpc")) {
 		const cause = new Error("Ephemeral Subagent executor requires active Pi (PI_CODING_AGENT=true and process title pi or pi-rpc).");
 		throw new EphemeralSubagentError("prepare", cause.message, cause);
 	}
 	const invocation = piInvocation();
-	let active = 0;
-	const queue: Array<() => void> = [];
-
-	const acquire = (signal: AbortSignal | undefined): Promise<void> => {
-		if (signal?.aborted) return Promise.reject(abortError(signal));
-		if (active < validated.maxConcurrency) {
-			active += 1;
-			return Promise.resolve();
+	// All workflow budgets share one FIFO. Honor both the waiting and active budgets.
+	const active = new Set<{ limit: number }>();
+	const queue: Array<{ limit: number; grant(): void }> = [];
+	const drain = () => {
+		while (queue.length && active.size < queue[0]!.limit) {
+			if ([...active].some(({ limit }) => active.size >= limit)) break;
+			queue.shift()!.grant();
 		}
-		return new Promise<void>((resolve, reject) => {
+	};
+	const acquire = (limit: number, signal?: AbortSignal): Promise<() => void> => {
+		if (signal?.aborted) return Promise.reject(abortError(signal));
+		return new Promise((resolve, reject) => {
+			const permit = {
+				limit,
+				grant() {
+					signal?.removeEventListener("abort", abort);
+					active.add(permit);
+					resolve(() => {
+						active.delete(permit);
+						drain();
+					});
+				},
+			};
 			const abort = () => {
-				const index = queue.indexOf(grant);
-				if (index < 0) return;
-				queue.splice(index, 1);
-				signal?.removeEventListener("abort", abort);
+				queue.splice(queue.indexOf(permit), 1);
 				reject(abortError(signal));
+				drain();
 			};
-			const grant = () => {
-				signal?.removeEventListener("abort", abort);
-				resolve();
-			};
-			queue.push(grant);
+			queue.push(permit);
 			signal?.addEventListener("abort", abort, { once: true });
+			drain();
 		});
 	};
-
-	const release = () => {
-		const grant = queue.shift();
-		if (grant) grant();
-		else active -= 1;
-	};
-
-	return {
+	const scoped = (budget: ValidatedExecutorOptions): EphemeralSubagentExecutor => ({
 		async run(value) {
 			const input = validateRunInput(value);
-			await acquire(input.signal);
+			const release = await acquire(budget.maxConcurrency, input.signal);
 			try {
 				if (input.signal?.aborted) throw abortError(input.signal);
 				let prepared: Awaited<ReturnType<typeof input.prepare>>;
 				try {
 					prepared = validatePrepared(await input.prepare());
 				} catch (cause) {
-					input.onProcessEnd?.("not-started");
+					notifyNotStarted(input);
 					if (input.signal?.aborted) throw abortError(input.signal, cause);
-					throw new EphemeralSubagentError(
-						"prepare",
-						cause instanceof Error ? cause.message : String(cause),
-						cause,
-					);
+					throw new EphemeralSubagentError("prepare", cause instanceof Error ? cause.message : String(cause), cause);
 				}
-				return await runPi(prepared, input, validated, invocation);
+				return await runPi(prepared, input, budget, invocation);
 			} finally {
 				release();
 			}
 		},
-	};
+	});
+	return { ...scoped(validated), withLimits: (limits) => scoped(validateOptions(limits)) };
+}
+
+function notifyNotStarted(input: EphemeralSubagentRunInput): void {
+	try { input.onProcessEnd?.("not-started"); }
+	catch (cause) { throw new EphemeralSubagentError("callback", "Subagent onProcessEnd callback failed.", cause); }
 }
 
 function piInvocation(): { command: string; args: string[] } {
@@ -459,7 +464,7 @@ async function runPi(
 	invocation: { command: string; args: string[] },
 ): Promise<EphemeralSubagentResult> {
 	if (input.signal?.aborted) {
-		input.onProcessEnd?.("not-started");
+		notifyNotStarted(input);
 		throw abortError(input.signal);
 	}
 	const timeoutPolicy = budget.timeout;
@@ -487,7 +492,7 @@ async function runPi(
 				detached: process.platform !== "win32",
 			});
 		} catch (cause) {
-			input.onProcessEnd?.("not-started");
+			notifyNotStarted(input);
 			reject(new EphemeralSubagentError("spawn", cause instanceof Error ? cause.message : String(cause), cause));
 			return;
 		}

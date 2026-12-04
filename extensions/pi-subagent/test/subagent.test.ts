@@ -2437,14 +2437,16 @@ const file = args[args.indexOf("--session") + 1];
 const prompt = args.at(-1);
 const id = Math.random().toString(16).slice(2);
 let answer = prompt.includes("large-answer") ? "x".repeat(6000) : prompt.includes("second-step") ? (prompt.includes("first-answer") ? "chain-ok" : "missing-previous") : "first-answer";
+if (prompt.includes("report-budget")) { const { maxTurns, maxMs, maxTokens } = JSON.parse(process.env.PI_SUBAGENT_EXECUTION_BUDGET); answer = JSON.stringify({ maxTurns, maxMs, maxTokens }); }
 if (prompt.includes("Declared access: write")) answer = prompt.includes("bad-completion") ? "not JSON" : JSON.stringify({ outcome: prompt.includes("failed-completion") ? "failed" : "succeeded", answer: prompt.includes("null-in-answer") ? "result" + String.fromCharCode(0) : "writer done" });
 if (prompt.includes("write-checkout")) writeFileSync("owned.txt", "changed");
 if (prompt.includes("delay-worker")) await new Promise(resolve => setTimeout(resolve, 10000));
 if (prompt.includes("short-delay")) await new Promise(resolve => setTimeout(resolve, 400));
 appendFileSync(file, JSON.stringify({ type: "message", id, parentId: null, message: { role: "user", content: [{ type: "text", text: prompt }] } }) + "\\n");
 appendFileSync(file, JSON.stringify({ type: "message", id: id + "a", parentId: id, message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" } }) + "\\n");
-console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" } }));
-console.log(JSON.stringify({ type: "agent_settled", aborted: false }));`);
+const usage = { input: 11, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0.02, output: 0.01, cacheRead: 0, cacheWrite: 0, total: 0.03 } };
+console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", usage, content: [{ type: "text", text: answer }], stopReason: "stop" } }));
+console.log(JSON.stringify({ type: "agent_settled", aborted: prompt.includes("bad-protocol") ? null : false }));`);
 			await run(agentDir);
 		});
 	} finally { if (previous === undefined) delete process.env.HERDR_ENV; else process.env.HERDR_ENV = previous; }
@@ -2468,6 +2470,22 @@ test("native direct inline chain retains full answers and passes exact previous 
 		assert.equal((await readFile(large.details.entries[0].answerFile, "utf8")).length, 6000);
 		assert.match(large.content[0].text, /Answer truncated/);
 		for (const session of [...result.details.sessions, ...large.details.sessions]) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("new native workflows apply config limits changed after startup", async () => {
+	await nativeEnvironment(async (agentDir) => {
+		const app = harness();
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const path = join(agentDir, "config", "pi-subagent", "config.json");
+		for (const turns of [3, 7]) {
+			await writeFile(path, JSON.stringify({ maxSubagents: 1, maxTurns: turns, maxTokens: 100, timeout: { idleMinutes: 1, maxMinutes: turns } }));
+			const result = await app.tool.execute(`limits-${turns}`, { role: "worker", name: "Budget", task: "report-budget", access: "read" }, undefined, undefined, app.ctx);
+			assert.equal(result.details.entries[0].status, "succeeded");
+			assert.deepEqual(JSON.parse(result.details.entries[0].summary), { maxTurns: turns, maxMs: turns * 60_000, maxTokens: 100 });
+			await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
+		}
 	});
 });
 
@@ -2520,7 +2538,7 @@ test("native writers hold competing admission, run serially, report changes, and
 
 test("native writer failure and uncertain lease retain admission until guarded local cleanup", async () => {
 	await nativeEnvironment(async () => {
-		for (const failure of ["bad-completion", "failed-completion", "uncertain-lease"]) {
+		for (const failure of ["bad-completion", "failed-completion", "uncertain-lease", "bad-protocol"]) {
 			let uncertain = failure === "uncertain-lease";
 			const app = harness({ lsof: async () => uncertain ? { code: 2, stdout: "", stderr: "scan failed", killed: false } : { code: 1, stdout: "", stderr: "", killed: false } });
 			await app.handlers.get("session_start")!({}, app.ctx);
@@ -2533,6 +2551,11 @@ test("native writer failure and uncertain lease retain admission until guarded l
 			app.handlers.get("tool_result")!({ toolCallId: "writer" });
 			await waitFor(() => app.sentMessages.length === 1);
 			assert.deepEqual(app.sentMessages[0]!.message.details.entries.map((entry: any) => entry.status), ["rejected", "skipped"]);
+			const details = app.sentMessages[0]!.message.details;
+			assert.equal(details.entries[0].tokens, 15);
+			assert.equal(details.entries[0].cost, 0.03);
+			assert.equal(details.cost, 0.03);
+			assert.equal(details.entries[1].tokens, undefined);
 			assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native").length, 1);
 			assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
 			const original = app.ctx.sessionManager.getBranch;
