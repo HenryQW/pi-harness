@@ -1,5 +1,5 @@
 <!--
-Copy to extensions/<package>/README.md. Keep only sections with package-specific user information, in this order. Delete the rest: no `None`, `N/A`, or filler. Put other topics under an H3. Use tables for comparable rows, prose for explanation, and numbered lists for ordered steps. Start local links with `./` or `../`. `pnpm run docs:validate` checks headings, introduction length, and the root AGENTS.md language rules.
+Keep only sections with package-specific user information. Use tables for comparable rows and numbered lists for ordered steps.
 -->
 
 # `@henryqw/<package>`

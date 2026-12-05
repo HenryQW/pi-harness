@@ -51,19 +51,24 @@ test("links relative images to raw GitHub files at the built commit, or main", (
   }
 });
 
-test("links extension Markdown files to GitHub", () => {
-  const markdown = [
-    "[orchestration](./docs/orchestration.md#delegation-fields)",
-    "[role](./examples/roles/reviewer.md)",
-    "[context](./CONTEXT.md)",
-  ].join("\n");
-
-  assert.equal(
-    linkRelativeMarkdownToGitHub(markdown, "extensions/pi-pr/README.md"),
-    [
-      "[orchestration](https://github.com/HenryQW/pi-harness/blob/main/extensions/pi-pr/docs/orchestration.md#delegation-fields)",
-      "[role](https://github.com/HenryQW/pi-harness/blob/main/extensions/pi-pr/examples/roles/reviewer.md)",
-      "[context](https://github.com/HenryQW/pi-harness/blob/main/extensions/pi-pr/CONTEXT.md)",
-    ].join("\n")
-  );
+test("document links follow the preview commit and preserve Markdown source examples", (t) => {
+  const original = process.env.CF_PAGES_COMMIT_SHA;
+  t.after(() => {
+    if (original === undefined) delete process.env.CF_PAGES_COMMIT_SHA;
+    else process.env.CF_PAGES_COMMIT_SHA = original;
+  });
+  const target = "../guide.md#setup";
+  const link = `[guide](${target})`;
+  const examples = [
+    "`" + link + "`", "    " + link, "> ~~~\n> " + link + "\n> ~~~",
+    "```md\n" + link + "\n```", "[outside](https://example.org/guide.md)",
+  ].join("\n\n");
+  const markdown = `${examples}\n\n${link} and [also **here**](<${target}> 'title: ${link}')`;
+  for (const ref of ["preview123", "main"]) {
+    if (ref === "main") delete process.env.CF_PAGES_COMMIT_SHA;
+    else process.env.CF_PAGES_COMMIT_SHA = ref;
+    const url = `https://github.com/HenryQW/pi-harness/blob/${ref}/extensions/guide.md#setup`;
+    assert.equal(linkRelativeMarkdownToGitHub(markdown, "extensions/pi-pr/README.md"),
+      `${examples}\n\n[guide](${url}) and [also **here**](<${url}> 'title: ${link}')`);
+  }
 });

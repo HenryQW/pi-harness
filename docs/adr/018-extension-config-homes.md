@@ -23,7 +23,7 @@ The package also keeps the JSON store for user-edited config. It provides safe l
 
 **Ownership.** Only an extension writes its config home and workspace-local state directory. Consumers obtain validated effective values through an owner package API or a namespaced Pi event protocol. They do not read or write the owner's files directly.
 
-**Migration.** The one-time migration is complete. The migrated config-home files were moved through the repository agent runbook, runtime code reads them only from the new paths, and `AGENTS.md` now requires this layout. No legacy readers, aliases, dual schemas, adapters, or fallback paths are permitted.
+**Migration.** The one-time migration is complete. No legacy readers, aliases, dual schemas, adapters, or fallback paths are permitted.
 
 ## Consequences
 

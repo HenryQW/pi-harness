@@ -36,7 +36,7 @@ flowchart LR
 | External commands and services | `pi-process` bounds process execution. Herdr has a transport client. Git and GitHub workflows validate their own inputs and responses. `pi-rtk-test` delegates output filtering to RTK. | Reuse process primitives for matching contracts. Keep cancellation, output limits, authentication, and retry policy with the operation that defines them. |
 | Persistence and cache | Session entries follow the active branch. Settings and journals use owner files. Session search uses a rebuildable SQLite index. CodeGraph owns its checkout index format. | Preserve existing storage semantics. Keep the source and its projection distinct when you add a data consumer. |
 | Failures and diagnostics | Config issues use the shared reporter. Guarded workflows retain owner diagnostics and recovery records. Feature owners emit their status projections. | Keep error handling at a boundary that can respond. Preserve protected content and distinguish command failure from uncertain completion. |
-| Builds, tests, and documentation | TypeScript and Node.js support package builds and tests. pnpm schedules workspace work. The documentation site renders package metadata and source guide files. | Use the [repository checks](../../AGENTS.md#checks) and package scripts. Declare cross-package tests as development dependencies. |
+| Builds, tests, and documentation | TypeScript and Node.js support package builds and tests. pnpm schedules workspace work. The documentation site renders package metadata and source guide files. | Use the [repository checks](testing.md) and package scripts. Declare cross-package tests as development dependencies. |
 
 ## Known boundary decisions
 

@@ -4,14 +4,7 @@ Public workspaces release independently when their published surface changes. Th
 
 ## Choose the release set
 
-`scripts/check-package-versions.mjs` is the executable authority. It requires a version bump for changes to a public package's:
-
-- `package.json`, including development dependency changes;
-- `README*`, `LICENSE*`, or `LICENCE*`;
-- source or build configuration;
-- files included by the package's `files` allowlist.
-
-Root-only changes and package test-only changes do not require a bump. Classify the changed files, not the author or update source, so dependency automation has no blanket exemption.
+Run `pnpm run check:package-versions` to identify public packages that require a bump. The [version checker](../scripts/check-package-versions.mjs) defines the published surface.
 
 ## Prepare versions
 
@@ -35,7 +28,7 @@ Before the final release commit or any push, run:
 pnpm run check:package-versions
 ```
 
-Pull-request CI runs the same version check, plus tests, typechecks, and pack checks in `.github/workflows/ci.yml`. These checks test only the Pi version that each package's `devDependencies` pin, so pin it to the floor (see [Pi peer ranges](#pi-peer-ranges)). A range that also accepts an older Pi major is not tested on that major. Direct pushes to `main` rely on the local version check.
+Tests use the Pi version pinned in each package's `devDependencies`. See [Pi peer ranges](#pi-peer-ranges).
 
 When a published README links local files, include them in the package allowlist and verify that package with `npm pack --dry-run`.
 
@@ -50,7 +43,7 @@ The floor is the oldest Pi version the package supports. Pin Pi `devDependencies
 
 ## Publish
 
-On a push to `main`, the publish workflow waits for CI to pass. The workflow gets dependency order from pnpm for workspaces under `extensions` and `packages`. Planning must finish before any package can publish. The workflow skips private workspaces and publishes only versions newer than the version on npm.
+The [publish workflow](../.github/workflows/publish.yml) releases eligible versions after the main branch passes its checks.
 
 ## First publication checklist
 

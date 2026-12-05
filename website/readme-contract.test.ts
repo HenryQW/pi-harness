@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toString } from "mdast-util-to-string";
@@ -9,7 +9,7 @@ import { prose, splitSentences } from "./ste.ts";
 
 // The catalog resolves its paths from the website working directory.
 process.chdir(import.meta.dirname);
-const { extensions, repoRoot } = await import("./extension-catalog.ts");
+const { catalog, extensions, repoRoot } = await import("./extension-catalog.ts");
 
 function headings(path: string): string[] {
   return fromMarkdown(readFileSync(path, "utf8")).children
@@ -54,3 +54,38 @@ for (const { directory } of extensions) {
       "Follow extensions/README-template.md; place package-specific topics under a canonical H2 using H3.");
   });
 }
+
+test("README images use resolvable paths and diagrams declare their intrinsic size", () => {
+  const readmes = ["README.md", ...catalog.map(({ directory, ...entry }) =>
+    `${Object.hasOwn(entry, "pi") ? "extensions" : "packages"}/${directory}/README.md`)];
+  for (const readme of readmes) {
+    const tree = fromMarkdown(readFileSync(join(repoRoot, readme), "utf8"));
+    type Node = typeof tree | (typeof tree.children)[number];
+    const images: Array<Extract<Node, { type: "image" | "imageReference" }>> = [];
+    const definitions = new Map<string, string>();
+    function collect(node: Node): void {
+      if (node.type === "definition" && !definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
+      if (node.type === "image" || node.type === "imageReference") images.push(node);
+      if ("children" in node) node.children.forEach(collect);
+    }
+    collect(tree);
+    for (const node of images) {
+      const url = node.type === "image" ? node.url : definitions.get(node.identifier);
+      if (url && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) {
+        const where = `${readme}:${node.position?.start.line} ${url}`;
+        assert.match(url, /^\.\.?\//, where);
+        const file = resolve(repoRoot, dirname(readme), decodeURIComponent(url.split(/[?#]/, 1)[0]));
+        assert.ok(statSync(file).isFile(), where);
+        if (file.endsWith(".svg")) {
+          const tag = readFileSync(file, "utf8").match(/<svg\b[^>]*>/)?.[0];
+          assert.ok(tag, where);
+          const attrs = Object.fromEntries([...tag.matchAll(/\s([\w:-]+)\s*=\s*(["'])(.*?)\2/gs)].map(([, key, , value]) => [key, value]));
+          const box = attrs.viewBox?.trim().split(/[\s,]+/).map(Number);
+          assert.equal(box?.length, 4, where);
+          assert.ok(box[2] > 0 && box[3] > 0, where);
+          assert.deepEqual([Number(attrs.width), Number(attrs.height)], box.slice(2), where);
+        }
+      }
+    }
+  }
+});
