@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 // This supervisor retains descriptor 3 outside the check's process group.
@@ -18,12 +18,10 @@ function poll() {
 	if (exited) {
 		let empty = !leader.pid;
 		if (leader.pid) {
-			const scan = spawnSync("/bin/ps", ["-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="],
-				{ encoding: "utf8", detached: true, timeout: 1000, maxBuffer: 4 * 1024 * 1024 });
-			if (!scan.error && scan.status === 0 && !scan.stderr.trim()) {
-				const rows = scan.stdout.trim().split(/\r?\n/).map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line));
-				empty = rows.length > 0 && rows.every(Boolean) && !rows.some((row) => Number(row[2]) === leader.pid && !row[3].startsWith("Z"));
-			}
+			// The kernel checks the whole group atomically. A process-table
+			// snapshot can miss a child created while the table is being read.
+			try { process.kill(-leader.pid, 0); }
+			catch (error) { empty = error.code === "ESRCH"; }
 		}
 		if (empty) {
 			clearTimeout(deadline);

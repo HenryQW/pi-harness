@@ -26,7 +26,11 @@ Use the `scout`, `reviewer`, `implementer`, `planner`, or `oracle` role. Main ca
 
 The [delegation measurements](./docs/measurement.md) compare parent results and report live worker usage.
 
-Direct writes immediately affect your checkout. The extension holds the checkout until it verifies that the worker and its lease holders stopped. Each writer can run up to three acceptance checks within the configured worker timeout. A writer can correct one failed check if the workflow has corrections left. Set `maxCorrections` to zero to disable corrections.
+Direct writes immediately affect your checkout. The extension holds the checkout until it verifies that the worker and its lease holders stopped.
+
+Each writer can run up to three acceptance checks within the configured worker timeout. Checks require `/usr/bin/python3`. Linux also requires `libseccomp.so.2`. On macOS, checks that use `posix_spawn` to start children receive a permission error.
+
+A writer can correct one failed check if the workflow has corrections left. Set `maxCorrections` to zero to disable corrections. After a final acceptance failure, inspect the edits and close the workflow to release the checkout.
 
 ```json
 {

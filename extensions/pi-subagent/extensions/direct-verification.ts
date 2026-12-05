@@ -22,7 +22,10 @@ export async function runAcceptanceCheck(check: Check, session: NativeSession, s
 		signal.throwIfAborted();
 		if (!scope()) throw new Error("Verification scope changed before launch.");
 		return await new Promise((resolve, reject) => {
-			const child = spawn(process.execPath, [fileURLToPath(new URL("./direct-check-witness.mjs", import.meta.url)), String(check.timeoutMs), check.executable, ...check.args],
+			const witnessArgs = [fileURLToPath(new URL("./direct-check-witness.mjs", import.meta.url)), String(check.timeoutMs), check.executable, ...check.args];
+			const linux = process.platform === "linux";
+			const args = linux ? ["-I", fileURLToPath(new URL("./direct-check-exec.py", import.meta.url)), "reap", process.execPath, ...witnessArgs] : witnessArgs;
+			const child = spawn(linux ? "/usr/bin/python3" : process.execPath, args,
 				{ cwd: session.cwd, stdio: ["ignore", "pipe", "pipe", file.fd, "ipc"], detached: true });
 			let settled = false, interrupted = "", size = 0, truncated = false;
 			let result: { code?: number; error?: string } | undefined;

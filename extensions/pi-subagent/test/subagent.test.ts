@@ -1275,7 +1275,7 @@ test("native acceptance runs real checks and retains distinct correction evidenc
 	});
 });
 
-test("a zero correction limit rejects a failed check and releases a proved writer", async (t) => {
+test("a zero correction limit retains the rejected writer until explicit Close", async (t) => {
 	await nativeEnvironment(async (agentDir) => {
 		await writeFile(join(agentDir, "config", "pi-subagent", "config.json"), JSON.stringify({ maxCorrections: 0 }));
 		const cwd = await realpath(await mkdtemp(join(tmpdir(), "native-no-correction-")));
@@ -1292,8 +1292,10 @@ test("a zero correction limit rejects a failed check and releases a proved write
 		assert.equal(result.details.sessions.length, 1);
 		assert.equal(result.details.entries[0].tokens, 115);
 		await assert.rejects(readFile(join(cwd, "marker.txt")), { code: "ENOENT" });
-		assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1).data.release, "proved");
-		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-check", toolName: "edit", input: {} }, app.ctx), undefined);
+		assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1).data.state, "held");
+		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "after-check", toolName: "edit", input: {} }, app.ctx)).block, true);
+		await app.tool.execute("close", { mode: "cancel", id: result.details.taskId }, undefined, undefined, app.ctx);
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-close", toolName: "edit", input: {} }, app.ctx), undefined);
 		await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
 	});
 });
@@ -1313,7 +1315,7 @@ test("two writers share the workflow correction allowance", async (t) => {
 		assert.deepEqual(result.details.entries.map((entry: any) => entry.status), ["succeeded", "rejected"]);
 		assert.match(result.content[0].text, /correction limit reached/);
 		assert.equal(result.details.sessions.length, 3);
-		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-shared", toolName: "edit", input: {} }, app.ctx), undefined);
+		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "after-shared", toolName: "edit", input: {} }, app.ctx)).block, true);
 		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 	});
 });
@@ -1328,15 +1330,18 @@ test("native acceptance never retries twice-failed or uncertain checks", { timeo
 			app.ctx.mode = "print";
 			await app.handlers.get("session_start")!({}, app.ctx);
 			const check = uncertainty === "spawn" ? { executable: join(cwd, "absent"), args: [], timeoutMs: 1000 } : { executable: process.execPath, args: ["-e", uncertainty === "signal" ? "process.kill(process.pid, 'SIGTERM')" : "console.error('still broken');process.exit(9)"], timeoutMs: 5000 };
-			const params = { mode: "direct", role: "worker", name: "Reject", task: "do work", access: "write", verification: { criteria: "check passes", checks: [check] } };
+			const params = { mode: "direct", tasks: [
+				{ role: "worker", name: "Reject", task: "do work", access: "write", dependsOn: [], verification: { criteria: "check passes", checks: [check] } },
+				{ role: "worker", name: "Other", task: "write-checkout", access: "write", dependsOn: [] },
+			] };
 			await app.handlers.get("tool_call")!({ toolCallId: "reject", toolName: "delegate_task", input: params }, app.ctx);
 			const result = await app.tool.execute("reject", params, undefined, undefined, app.ctx);
 			app.handlers.get("tool_result")!({ toolCallId: "reject" });
-			assert.equal(result.details.entries[0].status, "rejected");
+			assert.deepEqual(result.details.entries.map((entry: any) => entry.status), ["rejected", "skipped"]);
 			assert.equal(result.details.sessions.length, uncertain ? 1 : 2);
 			if (uncertain) assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
 			else {
-				assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-check", toolName: "edit", input: {} }, app.ctx), undefined);
+				assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "after-check", toolName: "edit", input: {} }, app.ctx)).block, true);
 				assert.match(result.content[0].text, /Acceptance failed after one correction/);
 			}
 			for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
@@ -1392,9 +1397,9 @@ test("public cancellation retains admission until the acceptance witness proves 
 			await app.handlers.get("session_start")!({}, app.ctx);
 			// Kill the group leader, then keep its orphan in the group until the test releases it.
 			const helper = `const fs=require('node:fs');process.kill(Number(process.argv[1]),'SIGKILL');fs.writeFileSync('started',String(process.pid));const timer=setInterval(()=>{if(fs.existsSync('release')){clearInterval(timer);fs.writeFileSync('finished','yes')}},20)`;
-			const parent = `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(helper)},String(process.ppid)],{stdio:'ignore'}).unref()`;
+			const parent = '"$1" -e "$2" "$PPID" </dev/null >/dev/null 2>&1 &';
 			const params = { mode: "direct", role: "worker", name: "Witness", task: "work", access: "write", verification: {
-				criteria: "group finishes", checks: [{ executable: process.execPath, args: ["-e", parent], timeoutMs: 10000 }],
+				criteria: "group finishes", checks: [{ executable: "/bin/sh", args: ["-c", parent, "check", process.execPath, helper], timeoutMs: 10000 }],
 			} };
 			await app.handlers.get("tool_call")!({ toolCallId: "witness", toolName: "delegate_task", input: params }, app.ctx);
 			const started = await app.tool.execute("witness", params, undefined, undefined, app.ctx);

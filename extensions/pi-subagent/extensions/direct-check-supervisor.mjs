@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 // This process is the check's group leader. A separate supervisor holds the
 // lease until this whole group is empty, including after the leader exits.
@@ -10,11 +11,16 @@ const stop = () => {
 };
 process.on("message", (message) => { if (message === "stop") stop(); });
 const deadline = setTimeout(stop, timeout);
-const child = spawn(executable, args, { stdio: ["ignore", "inherit", "inherit"] });
-let result;
-child.once("error", (error) => { result = { error: error.message }; });
-child.once("exit", (code, signal) => { result = signal ? { error: `Verification ended by ${signal}.` } : { code }; });
-child.once("close", () => { if (!result) result = { error: "Verification exit was not observed." }; });
+const launcher = fileURLToPath(new URL("./direct-check-exec.py", import.meta.url));
+const child = spawn("/usr/bin/python3", ["-I", launcher, "check", executable, ...args], { stdio: ["ignore", "inherit", "inherit", "pipe"] });
+let startup = "", result, spawnError;
+child.stdio[3].setEncoding("utf8");
+child.stdio[3].on("data", (chunk) => { startup += chunk; });
+child.once("error", (error) => { spawnError = error.message; });
+child.once("close", (code, signal) => {
+	if (spawnError || startup !== "ready\n") result = { error: `Verification launch failed: ${spawnError ?? (startup.trim() || "containment was not confirmed")}` };
+	else result = signal ? { error: `Verification ended by ${signal}.` } : { code };
+});
 
 function poll() {
 	if (result) {

@@ -29,8 +29,8 @@ function holders(path: string) {
 }
 function helperCheck(root: string, timeoutMs = 30000) {
 	const helper = `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(join(root, "started"))},String(process.pid));const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(join(root, "release"))})){clearInterval(timer);fs.writeFileSync(${JSON.stringify(join(root, "finished"))},'')}},20)`;
-	const parent = `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(helper)}],{stdio:'ignore'}).unref()`;
-	return { executable: process.execPath, args: ["-e", parent], timeoutMs };
+	const parent = '"$1" -e "$2" </dev/null >/dev/null 2>&1 &';
+	return { executable: "/bin/sh", args: ["-c", parent, "check", process.execPath, helper], timeoutMs };
 }
 function startMain(script: string) {
 	const main = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "ignore", "pipe"] });
@@ -111,4 +111,14 @@ test("check preserves output and definite exit status", { skip: !supported }, as
 	const { session } = await fixture(t);
 	const result = await runAcceptanceCheck({ executable: process.execPath, args: ["-e", "console.log('hello');process.exitCode=7"], timeoutMs: 5000 }, session, new AbortController().signal, () => true);
 	assert.deepEqual(result, { code: 7, output: "hello\n" });
+});
+
+// A permission query against the installed policy exercises the kernel boundary.
+test("acceptance commands cannot start a new session", { skip: !supported }, async (t) => {
+	const { session } = await fixture(t);
+	const command = process.platform === "linux"
+		? { executable: "/usr/bin/python3", args: ["-I", "-c", "import os, errno\ntry: os.setsid()\nexcept PermissionError as e: print(errno.errorcode[e.errno])"] }
+		: { executable: process.execPath, args: ["-e", "const r = require('node:child_process').spawnSync(process.execPath, ['--version'], {detached: true}); console.log(r.error?.code)"] };
+	const result = await runAcceptanceCheck({ ...command, timeoutMs: 5000 }, session, new AbortController().signal, () => true);
+	assert.deepEqual(result, { code: 0, output: "EPERM\n" });
 });

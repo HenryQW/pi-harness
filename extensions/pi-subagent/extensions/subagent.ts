@@ -967,14 +967,15 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		if (inline) signal?.addEventListener("abort", abort, { once: true });
 		if (signal?.aborted) abort();
 		const run = (async () => {
-			let graphUnsafe = false;
-			const settledFailures = new Set<string>();
+			let stopDispatch = false;
+			const prelaunchFailures = new Set<string>();
 			let remainingCorrections = policy.maxCorrections;
 			try {
 				const executeEntry = async (entry: WorkflowEntry) => {
 					let before: CheckoutSnapshot | Error | undefined;
 					let selectedBefore: Map<string, CheckoutSnapshot | Error | undefined> | undefined;
 					let proofAttempted = false;
+					let verifying = false;
 					const started = Date.now();
 					const workerController = new AbortController();
 					let resolveWorker!: () => void;
@@ -1063,7 +1064,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 						const verification = entry.delegation.verification;
 						let acceptanceNote = "";
 						if (verification) {
-							const verify = async (session: NativeSession) => {
+							verifying = true;
+								const verify = async (session: NativeSession) => {
 								for (const check of verification.checks) {
 									workerSignal.throwIfAborted();
 									journal?.start(entry.index, "check");
@@ -1087,7 +1089,6 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 								workerSignal.throwIfAborted();
 								if (!scope()) throw new Error("Verification scope changed before correction.");
 								if (remainingCorrections === 0) {
-									settledFailures.add(entry.id);
 									throw new Error(`Acceptance failed; workflow correction limit reached: ${failure}`);
 								}
 								remainingCorrections--;
@@ -1097,9 +1098,12 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 								const correction = sessions.get(correctionId)!;
 								await proveTurn(correction);
 								const repeated = await verify(correction);
-								if (repeated !== undefined) { settledFailures.add(entry.id); throw new Error(`Acceptance failed after one correction: ${repeated}`); }
+								if (repeated !== undefined) {
+									throw new Error(`Acceptance failed after one correction: ${repeated}`);
+								}
 								acceptanceNote = "\n\nAcceptance checks passed after one correction.";
 							} else acceptanceNote = "\n\nAcceptance checks passed.";
+							verifying = false;
 						}
 						const checkout = selected && selectedBefore ? { kind: "repositories" as const, notes: Object.fromEntries(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await checkoutNote(repo.root, selectedBefore!.get(name), writes)] as const))) } : await checkoutNote(ctx.cwd, before, writes, entry.delegation.paths);
 						if (recoveryOptions) recoveryOutput = output.text;
@@ -1109,11 +1113,15 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 						finishWidgetItem(entry.id, "success");
 						return output.text;
 					} catch (error) {
+						if (verifying) {
+							stopDispatch = true;
+							local.recovery = "Acceptance did not complete successfully; inspect the edits and close the workflow to release the checkout.";
+						}
 						if (graph && writes) {
 							const ownedSessions = [sessions.get(entry.id), sessions.get(`${entry.id}:correction`)].filter((session): session is NativeSession => session !== undefined);
-							if (proofAttempted) graphUnsafe = true;
+							if (proofAttempted) stopDispatch = true;
 							else try { for (const session of ownedSessions) await prove(session, () => current() && local.nativeCurrent!() && directTasks.get(taskId) === local); }
-							catch (proofError) { graphUnsafe = true; error = new Error(`${boundedError(error).message}; worker termination unproved: ${boundedError(proofError).message}`); }
+							catch (proofError) { stopDispatch = true; error = new Error(`${boundedError(error).message}; worker termination unproved: ${boundedError(proofError).message}`); }
 						}
 						const checkout = selected && selectedBefore ? { kind: "repositories" as const, notes: Object.fromEntries(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await checkoutNote(repo.root, selectedBefore!.get(name), writes)] as const))) } : await checkoutNote(ctx.cwd, before, writes, entry.delegation.paths);
 						journal?.finish(entry.index, false, boundedError(error).message);
@@ -1127,16 +1135,16 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 				};
 				if (graph) await runDependencyGraph(entries, executeEntry, (entry, failed) => {
 					states.set(entry.id, { ...states.get(entry.id)!, status: "blocked", failure: `Blocked by failed prerequisite(s): ${failed.join(", ")}` });
-				}, controller.signal, () => !graphUnsafe, references);
+				}, controller.signal, () => !stopDispatch, references);
 				else if (writes && workflow.mode === "parallel") {
 					for (const entry of entries) { try { await executeEntry(entry); } catch { break; } }
 				} else await runForegroundWorkflow(workflow.mode, entries, executeEntry, controller.signal, (entry, error) => {
 					const failure = boundedError(error).message;
 					journal?.finish(entry.index, false, failure);
 					states.set(entry.id, { ...states.get(entry.id)!, status: "rejected", failure });
-					settledFailures.add(entry.id); // No worker was launched for this entry.
+					prelaunchFailures.add(entry.id); // No worker was launched for this entry.
 				});
-				if (writes && !controller.signal.aborted && !graphUnsafe && [...states.values()].every((state) => state.status === "succeeded" || (state.status === "rejected" && settledFailures.has(state.id)) || (settledFailures.size > 0 && (state.status === "blocked" || state.status === "pending")))) await local.close!(() => current());
+				if (writes && !controller.signal.aborted && !stopDispatch && [...states.values()].every((state) => state.status === "succeeded" || (state.status === "rejected" && prelaunchFailures.has(state.id)) || (prelaunchFailures.size > 0 && (state.status === "blocked" || state.status === "pending")))) await local.close!(() => current());
 			} catch { /* Cancellation and worker failures are reflected in the entry states. */ }
 			finally {
 				if (controller.signal.aborted) try { journal?.stop(); } catch (error) { if (ctx.hasUI) ctx.ui.notify(`Recovery journal: ${boundedError(error).message}`, "warning"); }
