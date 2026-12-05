@@ -10,7 +10,6 @@ import {
 	herdrCommandFailure,
 	startPiAgent,
 	type HerdrClient,
-	type HerdrExecResult,
 } from "@henryqw/pi-herdr";
 import {
 	isCleanCommitted,
@@ -25,7 +24,6 @@ import {
 	type WorkerTabAllocationIntent,
 	type WorkspaceAllocationIntent,
 	type WorkspaceIdentity,
-	type WorktreeAllocationIntent,
 	type WorktreeAllocationPlan,
 } from "./schema.ts";
 import {
@@ -474,6 +472,7 @@ export class HerdrHostRuntime implements HostRuntime {
 		},
 		context: OperationContext,
 	): Promise<HostAllocationResult> {
+		if (input.intent.kind === "native") throw new Error("Native worker cannot be managed through Herdr.");
 		requireIntentIdentity(input.intent, input.attempt);
 		if (input.intent.kind === "workspace") {
 			if (input.acquireLaunch) throw new Error("Role launch acquisition is valid only at the exact agent allocation boundary.");
@@ -490,6 +489,7 @@ export class HerdrHostRuntime implements HostRuntime {
 		input: { requestId: ExecuteRequest["id"]; intent: HostAllocationIntent; task: TaskRequest; attempt: TaskAttempt },
 		context: OperationContext,
 	): Promise<AllocationReconciliation<HostAllocationKind>> {
+		if (input.intent.kind === "native") throw new Error("Native worker cannot be managed through Herdr.");
 		requireIntentIdentity(input.intent, input.attempt);
 		const allocation = input.intent;
 		if (allocation.kind === "workspace") {

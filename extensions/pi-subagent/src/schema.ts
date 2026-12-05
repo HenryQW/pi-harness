@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { PROFILE_NAMES } from "@henryqw/pi-task-models";
-import { parseRoleName, type RoleName } from "./index.ts";
+import { parseRoleName } from "./index.ts";
 import { Type, type Static } from "typebox";
 import { Check, Errors } from "typebox/value";
 
@@ -169,7 +169,16 @@ const AgentAllocationIntentSchema = Type.Object({
 	leasePath: RuntimeTextSchema,
 }, { additionalProperties: false });
 
+const NativeAllocationIntentSchema = Type.Object({
+	kind: Type.Literal("native"), ...AllocationLifecycleFields,
+	leaseIdentity: Type.Optional(Type.String({ maxLength: 512 })),
+	agentName: RuntimeTextSchema, worktreeCwd: RuntimeTextSchema, leasePath: RuntimeTextSchema,
+}, { additionalProperties: false });
+export type NativeAllocationIntent = Static<typeof NativeAllocationIntentSchema>;
+export type NativeAllocationPlan = Pick<NativeAllocationIntent, "kind" | "agentName" | "worktreeCwd" | "leasePath">;
+
 export const AllocationIntentSchema = Type.Union([
+	NativeAllocationIntentSchema,
 	WorktreeAllocationIntentSchema,
 	WorkspaceAllocationIntentSchema,
 	WorkerTabAllocationIntentSchema,
@@ -187,8 +196,8 @@ export type WorktreeAllocationPlan = WorktreeRecord;
 export type WorkspaceAllocationPlan = Pick<WorkspaceAllocationIntent, "kind" | "label" | "worktreeCwd" | "mainRoot" | "repoKey" | "herdrRepoRoot">;
 export type WorkerTabAllocationPlan = Pick<WorkerTabAllocationIntent, "kind" | "label" | "workspaceId" | "workspaceRootTabId" | "workspaceRootPaneId" | "worktreeCwd" | "leasePath">;
 export type AgentAllocationPlan = Pick<AgentAllocationIntent, "kind" | "agentName" | "workspaceId" | "tabId" | "paneId" | "worktreeCwd" | "leasePath">;
-export type HostAllocationIntent = WorkspaceAllocationIntent | WorkerTabAllocationIntent | AgentAllocationIntent;
-export type HostAllocationPlan = WorkspaceAllocationPlan | WorkerTabAllocationPlan | AgentAllocationPlan;
+export type HostAllocationIntent = NativeAllocationIntent | WorkspaceAllocationIntent | WorkerTabAllocationIntent | AgentAllocationIntent;
+export type HostAllocationPlan = NativeAllocationPlan | WorkspaceAllocationPlan | WorkerTabAllocationPlan | AgentAllocationPlan;
 export type PromptRecord = Static<typeof PromptRecordSchema>;
 export type CommandEvidence = Static<typeof CommandEvidenceSchema>;
 export type CheckBatchEvidence = Static<typeof CheckBatchEvidenceSchema>;
@@ -1213,7 +1222,7 @@ export function parseRunState(value: unknown): RunState {
 			}
 			if (attempt.termination) {
 				const termination = attempt.termination;
-				const ownedAgent = [...attempt.allocations].reverse().find((allocation) => allocation.kind === "agent");
+				const ownedAgent = [...attempt.allocations].reverse().find((allocation) => allocation.kind === "agent" || allocation.kind === "native");
 				if (!ownedAgent || ownedAgent.status !== "owned" || termination.workerId !== ownedAgent.agentName) {
 					throw new Error(`Worker termination for ${definition.id} does not match the exact owned agent.`);
 				}
@@ -1289,6 +1298,12 @@ export function parseRunState(value: unknown): RunState {
 				const worktree = attempt.allocations.find((candidate): candidate is PreparedWorktreeAllocation =>
 					candidate.kind === "worktree" && candidate.status === "owned" && hasWorktreePlan(candidate));
 				if (!worktree) throw new Error(`${allocation.kind} allocation for ${definition.id} lacks its exact owned worktree parent.`);
+				if (allocation.kind === "native") {
+					if (allocation.worktreeCwd !== worktree.worktree.cwd || allocation.agentName !== `native-${attempt.correlationToken}`
+						|| attempt.allocations.some((item) => item.kind !== "worktree" && item !== allocation)) throw new Error("Native worker allocation does not match the owned attempt.");
+					requireAbsoluteAllocationPath(allocation.leasePath, "Native process lease");
+					continue;
+				}
 				if (allocation.kind === "workspace") {
 					for (const [field, value] of Object.entries({
 						label: allocation.label, worktreeCwd: allocation.worktreeCwd, mainRoot: allocation.mainRoot,

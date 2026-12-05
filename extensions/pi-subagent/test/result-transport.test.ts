@@ -28,6 +28,12 @@ test("formats ordered success and partial failure with exact follow-up details, 
 	assert.equal(result.details.cost, 0.1234);
 });
 
+test("reports a partially skipped graph as failed", () => {
+	const result = formatWorkflowResult("parallel", [succeeded(0, "done"), { id: "call:parallel:1", index: 1, name: "Later", role: "worker", status: "skipped" }]);
+	assert.equal(result.failed, true);
+	assert.match(result.text, /^Parallel delegation failed · 1 completed · 1 skipped/);
+});
+
 test("full answer identity survives checkout notes that cap away answer evidence", () => {
 	const answerFile = "/private/answer-turn.md";
 	const result = formatWorkflowResult("single", [succeeded(0, "inline evidence with an answer link", {

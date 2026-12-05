@@ -7,13 +7,16 @@ import { lock } from "proper-lockfile";
 import { Check } from "typebox/value";
 import { CheckedGitRuntime } from "./git-runtime.ts";
 import { IntegrationGit } from "./integration-git.ts";
+import { HerdrHostRuntime } from "./herdr-runtime.ts";
+import { NativeHostRuntime } from "./native-host.ts";
+import type { EphemeralExecutorPool } from "./ephemeral.ts";
 import { FileRunStore } from "./store.ts";
 import { runProcess } from "./process.ts";
 import { runGit } from "./git-process.ts";
 import { utf8Prefix } from "./ephemeral.ts";
 import { CLEANUP_KINDS, sameIdentity, type AllocationIntent, type ExecutionPolicySnapshot, type TaskAttempt, type WorkspaceIdentity, type WorktreeAllocationIntent } from "./schema.ts";
 import { DeadlineScope, type CoordinatorRuntime, type HostRuntime, type OperationContext } from "./runner.ts";
-import { parseWorkspaceRequest, parseWorkspaceState, sameSet, setFrom, workerTask, WorkspaceActionSchema, type IdentitySet, type WorkspaceAction, type WorkspaceCheck, type WorkspaceEvidence, type WorkspaceRequest, type WorkspaceState } from "./workspace-schema.ts";
+import { parseWorkspaceRequest, parseWorkspaceState, sameSet, workerTask, WorkspaceActionSchema, type IdentitySet, type WorkspaceAction, type WorkspaceCheck, type WorkspaceEvidence, type WorkspaceState } from "./workspace-schema.ts";
 import { resolveWorkspaceScope, workspaceInputPath, type WorkspaceScope } from "./workspace-scope.ts";
 
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
@@ -38,9 +41,10 @@ const passes = (evidence: WorkspaceEvidence | undefined, checks: readonly Worksp
 		&& result.command === checks[index]!.command && JSON.stringify(result.args) === JSON.stringify(checks[index]!.args)));
 
 export interface WorkspaceRuntimeOptions {
+	onStateSaved?(state: WorkspaceState): void;
 	coordinator: CoordinatorRuntime;
 	host(policy: WorkspaceState["policy"]): HostRuntime;
-	preflightHost(root: string, operation: OperationContext): Promise<void>;
+	preflightHost?(root: string, operation: OperationContext): Promise<void>;
 	policy(): ExecutionPolicySnapshot;
 	agentDir?: string;
 	git?: CheckedGitRuntime;
@@ -71,6 +75,37 @@ export async function workspacePruneOwners(checkouts: readonly string[], agentDi
 	return owners;
 }
 
+function workspaceDirectory(root: string, id: string, agentDir?: string): string {
+	if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id) || id.length > 80) throw new Error("Invalid workspace request ID.");
+	const directory = resolve(extensionConfigDir("pi-subagent", agentDir), "workspace-state", hash(root), id);
+	if (directory === root || directory.startsWith(`${root}/`)) throw new Error("Workspace state must be outside the workspace.");
+	return directory;
+}
+
+export async function readWorkspaceStatus(cwd: string, id: string, agentDir?: string): Promise<WorkspaceState> {
+	const root = await realpath(cwd), path = join(workspaceDirectory(root, id, agentDir), "state.json");
+	const stat = await lstat(path);
+	if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0 || await realpath(path) !== path) throw new Error("Workspace state is not an exact private regular file.");
+	const state = parseWorkspaceState(JSON.parse(await readTextFileBounded(path, 2 * 1024 * 1024)));
+	if (state.root !== root || state.request.id !== id) throw new Error("Workspace state address changed.");
+	return state;
+}
+
+/** Construct a runner for saved cleanup without enabling launches or allocation. */
+export function createWorkspaceCleanupRunner(agentDir?: string): Pick<WorkspaceRunner, "action"> {
+	const disabled = (): never => { throw new Error("Workspace cleanup cannot launch or allocate resources."); };
+	const coordinator: CoordinatorRuntime = { now: disabled, randomToken: disabled, preflight: disabled, acquireLaunch: disabled };
+	const executor: EphemeralExecutorPool = { run: disabled, withLimits: disabled };
+	const git = new CheckedGitRuntime();
+	const herdr = new HerdrHostRuntime({ inspectInFlightTaskCandidate: git.inspectInFlightTaskCandidate.bind(git) });
+	const host = new NativeHostRuntime(herdr, coordinator, executor, git, agentDir);
+	const runner = new WorkspaceRunner({ coordinator, host: () => host, policy: disabled, agentDir, git });
+	return { action: async (value, cwd, signal) => {
+		if (!value || typeof value !== "object" || !("action" in value) || value.action !== "cleanup") throw new Error("This runner supports only workspace cleanup.");
+		return await runner.action(value, cwd, signal);
+	} };
+}
+
 /** A whole repository set is the validation unit. Git mutations remain serial, never atomic. */
 export class WorkspaceRunner {
 	private readonly git: CheckedGitRuntime;
@@ -84,28 +119,18 @@ export class WorkspaceRunner {
 		this.integration = options.integration ?? new IntegrationGit();
 		this.store = new FileRunStore(options.agentDir);
 	}
-	private directory(root: string, id: string): string {
-		if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id) || id.length > 80) throw new Error("Invalid workspace request ID.");
-		const directory = resolve(extensionConfigDir("pi-subagent", this.options.agentDir), "workspace-state", hash(root), id);
-		if (directory === root || directory.startsWith(`${root}/`)) throw new Error("Workspace state must be outside the workspace.");
-		return directory;
-	}
 	private async save(state: WorkspaceState): Promise<void> {
 		parseWorkspaceState(state);
 		const text = JSON.stringify(state);
 		if (Buffer.byteLength(text) > 2 * 1024 * 1024) throw new Error("Workspace state exceeds 2 MiB; resources are retained.");
-		await writePrivateTextFileAtomically(join(this.directory(state.root, state.request.id), "state.json"), text);
+		await writePrivateTextFileAtomically(join(workspaceDirectory(state.root, state.request.id, this.options.agentDir), "state.json"), text);
+		this.options.onStateSaved?.(state);
 	}
 	async status(cwd: string, id: string): Promise<WorkspaceState> {
-		const root = await realpath(cwd), path = join(this.directory(root, id), "state.json");
-		const stat = await lstat(path);
-		if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0 || await realpath(path) !== path) throw new Error("Workspace state is not an exact private regular file.");
-		const state = parseWorkspaceState(JSON.parse(await readTextFileBounded(path, 2 * 1024 * 1024)));
-		if (state.root !== root || state.request.id !== id) throw new Error("Workspace state address changed.");
-		return state;
+		return readWorkspaceStatus(cwd, id, this.options.agentDir);
 	}
 	private async locked<T>(scope: WorkspaceScope, id: string, operation: () => Promise<T>): Promise<T> {
-		const directory = this.directory(scope.root, id);
+		const directory = workspaceDirectory(scope.root, id, this.options.agentDir);
 		await mkdir(directory, { recursive: true, mode: 0o700 });
 		if (await realpath(directory) !== directory) throw new Error("Workspace state directory is not canonical.");
 		await chmod(directory, 0o700);
@@ -141,7 +166,7 @@ export class WorkspaceRunner {
 	}
 	async execute(value: unknown, cwd: string, signal = new AbortController().signal, accepted?: (state: WorkspaceState) => void): Promise<WorkspaceState> {
 		const plan = await this.plan(value, cwd, signal);
-		await this.options.preflightHost(plan.scope.root, context(signal));
+		await this.options.preflightHost?.(plan.scope.root, context(signal));
 		return await this.locked(plan.scope, plan.request.id, async () => {
 			const { request, scope, bases, scripts } = plan;
 			const policy = this.options.policy();
@@ -150,9 +175,9 @@ export class WorkspaceRunner {
 			for (const [name, repo] of Object.entries(scope.repositories)) state.repositories[name] = { ...repo, base: bases[name]!, ...(scripts[name] === undefined ? {} : { testScript: scripts[name] }),
 				attempt: { number: 1, waveNumber: 1, waveBase: bases[name]!, correlationToken: randomBytes(12).toString("hex"), allocationGeneration: 1, allocations: [], prompts: [], cleanup: CLEANUP_KINDS.map((kind) => ({ kind, status: "pending" })) } };
 			// Exclusive creation prevents replay, including a prior crash before the first allocation.
-			const file = await open(join(this.directory(scope.root, request.id), "state.json"), constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+			const file = await open(join(workspaceDirectory(scope.root, request.id, this.options.agentDir), "state.json"), constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
 			try { await file.writeFile(JSON.stringify(parseWorkspaceState(state))); await file.sync(); } finally { await file.close(); }
-			const directory = await open(this.directory(scope.root, request.id), "r");
+			const directory = await open(workspaceDirectory(scope.root, request.id, this.options.agentDir), "r");
 			try { await directory.sync(); } finally { await directory.close(); }
 			accepted?.(structuredClone(state));
 			const controller = new AbortController(), key = `${scope.root}\0${request.id}`;
@@ -162,7 +187,7 @@ export class WorkspaceRunner {
 				for (const [name, source] of Object.entries(request.tasks[0]!.inputs ?? {})) {
 					const bytes = await readFile(await workspaceInputPath(scope, source));
 					if (bytes.length > 64 * 1024) throw new Error("Workspace input grew beyond 64 KiB.");
-					const path = join(this.directory(scope.root, request.id), `input-${name}`);
+					const path = join(workspaceDirectory(scope.root, request.id, this.options.agentDir), `input-${name}`);
 					state.inputs[name] = { source, path, digest: hash(bytes) };
 					await this.save(state);
 					const input = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o400);
@@ -189,7 +214,7 @@ export class WorkspaceRunner {
 		const scope = await resolveWorkspaceScope(state.root, state.request.repositories, signal);
 		for (const [name, repo] of Object.entries(scope.repositories)) if (repo.common !== state.repositories[name]!.common) throw new Error(`Repository identity changed: ${name}.`);
 		for (const [name, input] of Object.entries(state.inputs)) {
-			if (input.path !== join(this.directory(state.root, state.request.id), `input-${name}`) || input.source !== state.request.tasks[0]!.inputs?.[name]) throw new Error("Workspace input identity changed.");
+			if (input.path !== join(workspaceDirectory(state.root, state.request.id, this.options.agentDir), `input-${name}`) || input.source !== state.request.tasks[0]!.inputs?.[name]) throw new Error("Workspace input identity changed.");
 			await workspaceInputPath(scope, input.source);
 			for (const path of [input.source, input.path]) {
 				const stat = await lstat(path);
@@ -223,7 +248,7 @@ export class WorkspaceRunner {
 		const task = workerTask(state.request), attempt = Object.values(state.repositories)[0]!.attempt, host = this.options.host(state.policy);
 		const paths = this.paths(state, false);
 		const goal = `${state.request.goal}\n\nRead-only input copies (never promote these files):\n${JSON.stringify(Object.fromEntries(Object.entries(state.inputs).map(([name, input]) => [name, input.path])))}\n\nCheck repository labels refer to this absolute worktree map:\n${JSON.stringify(paths)}`;
-		for (const kind of ["workspace", "worker_tab", "agent"] as const) {
+		for (const kind of host.allocationKinds?.(attempt) ?? ["workspace", "worker_tab", "agent"] as const) {
 			const plan = await host.planHostAllocation({ requestId: state.request.id, goal, kind, task, attempt }, context(signal));
 			const intent = { ...plan, generation: 1, token: attempt.correlationToken, status: "allocating" as const } as AllocationIntent;
 			attempt.allocations.push(intent); await this.save(state);
@@ -232,21 +257,22 @@ export class WorkspaceRunner {
 				acquireLaunch: () => this.options.coordinator.acquireLaunch(task.role, task.modelClass, context(signal)) }, context(signal));
 			intent.status = result.outcome === "owned" ? "owned" : result.outcome;
 			if (result.outcome === "owned") {
+				if (intent.kind === "native" && result.kind === "native") intent.leaseIdentity = result.leaseIdentity;
 				if (intent.kind === "workspace" && result.kind === "workspace") Object.assign(intent, { workspaceId: result.workspaceId, rootTabId: result.rootTabId, rootPaneId: result.rootPaneId });
 				if (intent.kind === "worker_tab" && result.kind === "worker_tab") Object.assign(intent, { tabId: result.tabId, paneId: result.paneId });
 			} else intent.failure = result.failure;
 			await this.save(state);
 			if (result.outcome !== "owned") throw new Error(result.failure);
 		}
-		const agent = attempt.allocations.find((item) => item.kind === "agent");
-		if (!agent || agent.kind !== "agent") throw new Error("Worker identity is missing.");
+		const agent = attempt.allocations.find((item) => item.kind === "agent" || item.kind === "native");
+		if (!agent) throw new Error("Worker identity is missing.");
 		const preCandidate = branchBase(Object.values(state.repositories)[0]!);
 		attempt.prompts.push({ kind: "initial", status: "submitting", preCandidate, at: Date.now() });
 		state.status = "working"; await this.save(state);
 		const observation = new DeadlineScope(this.options.coordinator.now() + state.policy.childMaxMs, () => this.options.coordinator.now(), signal);
 		const prompt = attempt.prompts[0]!;
 		try {
-			const result = await observation.call((operation) => host.runWorker({ goal, contexts: [], task, attempt, workerId: agent.agentName,
+			const result = await observation.call((operation) => host.runWorker({ policy: state.policy, goal, contexts: [], task, attempt, workerId: agent.agentName,
 				kind: "initial", preCandidate, workspacePaths: paths, idleMs: state.policy.childIdleMs }, operation));
 			if (result.outcome !== "candidate") {
 				prompt.status = result.outcome === "not_prompted" ? "not_sent" : result.outcome === "unknown" || result.outcome === "interrupted" ? "ambiguous" : "settled";
@@ -277,9 +303,9 @@ export class WorkspaceRunner {
 		const primary = Object.values(state.repositories)[0]!;
 		const attempt = primary.attempt;
 		if (attempt.termination?.status === "terminated") return;
-		const agent = attempt.allocations.find((item) => item.kind === "agent");
+		const agent = attempt.allocations.find((item) => item.kind === "agent" || item.kind === "native");
 		if (!agent) return;
-		if (agent.kind !== "agent" || agent.status !== "owned") throw new Error("Agent allocation is uncertain; manual host reconciliation is required. All worktrees are retained.");
+		if (agent.status !== "owned") throw new Error("Agent allocation is uncertain; manual host reconciliation is required. All worktrees are retained.");
 		const host = this.options.host(state.policy), input = { task: workerTask(state.request), attempt, workerId: agent.agentName, candidate: attempt.candidate ?? branchBase(Object.values(state.repositories)[0]!) };
 		attempt.termination = { status: "terminating", workerId: agent.agentName, candidate: input.candidate }; await this.save(state);
 		let result = await host.reconcileWorkerTermination(input, safeContext());
@@ -436,7 +462,11 @@ export class WorkspaceRunner {
 	}
 	private async cleanup(state: WorkspaceState, signal: AbortSignal): Promise<void> {
 		if (state.status !== "promoted" && state.status !== "cleaned") throw new Error("Workspace cleanup requires all repositories to be promoted. Failed and aborted work stays retained for manual inspection.");
-		await this.stop(state); await this.preflightMain(state, true, signal);
+		if (!state.candidates || !state.tips || Object.values(state.repositories).some((repo) => repo.promotion?.status !== "promoted" || !repo.promotion.mainAfter || repo.allocation !== "owned" || !repo.integration)) throw new Error("Workspace cleanup requires complete promotion receipts and owned integration worktrees.");
+		for (const repo of Object.values(state.repositories)) owned(repo.attempt);
+		await this.stop(state);
+		if (Object.values(state.repositories)[0]!.attempt.termination?.status !== "terminated") throw new Error("Workspace cleanup requires proved worker termination.");
+		await this.preflightMain(state, true, signal);
 		const first = Object.values(state.repositories)[0]!, host = this.options.host(state.policy);
 		first.cleanup ??= [];
 		for (const kind of ["worker_tab", "workspace"] as const) {

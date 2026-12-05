@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
-const repository = new URL("https://github.com/HenryQW/pi-harness/blob/main/");
+import { fromMarkdown } from "mdast-util-from-markdown";
 
 export const inlineRelativeSvgImages = async (
   markdown: string,
@@ -51,9 +51,24 @@ export const linkRelativeImagesToGitHub = (markdown: string, editPath: string) =
 };
 
 export const linkRelativeMarkdownToGitHub = (markdown: string, editPath: string) => {
-  const readme = new URL(editPath, repository);
-  return markdown.replace(
-    /\]\((\.\.?\/[^)\s]+\.md(?:#[^)\s]+)?)\)/g,
-    (_, target: string) => `](${new URL(target, readme)})`
-  );
+  const ref = process.env.CF_PAGES_COMMIT_SHA || "main";
+  const base = new URL(editPath, `https://github.com/HenryQW/pi-harness/blob/${ref}/`);
+  const chunks: string[] = [];
+  let cursor = 0;
+  const tree = fromMarkdown(markdown);
+  function visit(node: typeof tree | (typeof tree.children)[number]): void {
+    if (node.type === "link" && /^\.{1,2}\/.+\.md(?:#.*)?$/.test(node.url)) {
+      const labelEnd = node.children.at(-1)?.position?.end.offset ?? (node.position!.start.offset! + 1);
+      const prefix = /^\]\(\s*<?((?:\.{1,2}\/)+)/.exec(markdown.slice(labelEnd, node.position!.end.offset));
+      if (prefix) {
+        const end = labelEnd + prefix[0].length;
+        chunks.push(markdown.slice(cursor, end - prefix[1].length), new URL(prefix[1], base).href);
+        cursor = end;
+      }
+    } else if ("children" in node) {
+      for (const child of node.children) visit(child);
+    }
+  }
+  visit(tree);
+  return chunks.join("") + markdown.slice(cursor);
 };

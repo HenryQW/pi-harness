@@ -1,15 +1,24 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Check } from "typebox/value";
+import { registerWorkspaceExtension } from "../extensions/workspace.ts";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { CheckedGitRuntime } from "../src/git-runtime.ts";
+import { NativeHostRuntime } from "../src/native-host.ts";
+import { createEphemeralSubagentExecutor } from "../src/ephemeral.ts";
 import { IntegrationGit } from "../src/integration-git.ts";
 import { runProcess } from "../src/process.ts";
+import { IsolatedRunner } from "../src/runner.ts";
+import { FileRunStore } from "../src/store.ts";
 import type { CoordinatorRuntime, HostRuntime, OperationContext } from "../src/runner.ts";
 import type { ExecutionPolicySnapshot } from "../src/schema.ts";
-import { WorkspaceRunner, workspacePruneOwners } from "../src/workspace.ts";
+import { createWorkspaceCleanupRunner, WorkspaceRunner, workspacePruneOwners } from "../src/workspace.ts";
 import { parseWorkspaceRequest, type WorkspaceRequest, type WorkspaceState } from "../src/workspace-schema.ts";
 import { resolveWorkspaceScope, workspaceInputPath } from "../src/workspace-scope.ts";
 
@@ -23,7 +32,7 @@ async function fixture(t: test.TestContext, integration = new IntegrationGit(), 
 	for (const path of Object.values(repositories)) {
 		await mkdir(path); git(path, "init", "-qb", "main");
 		git(path, "config", "user.name", "Git Test"); git(path, "config", "user.email", "test@example.com"); git(path, "config", "commit.gpgsign", "false");
-		await writeFile(join(path, "package.json"), JSON.stringify({ packageManager: JSON.parse(await readFile(new URL("../../../package.json", import.meta.url), "utf8")).packageManager, scripts: { test: 'node -e "if (!process.env.PI_SUBAGENT_REPOSITORIES) process.exit(2)"' } }));
+		await writeFile(join(path, "package.json"), JSON.stringify({ packageManager: "pnpm@9.0.0", scripts: { test: 'node -e "if (!process.env.PI_SUBAGENT_REPOSITORIES) process.exit(2)"' } }));
 		await writeFile(join(path, "file.txt"), "base\n"); git(path, "add", "."); git(path, "commit", "-qm", "base");
 	}
 	const input = join(root, "contract.txt"); await writeFile(input, "contract\n");
@@ -99,6 +108,83 @@ test("one worker changes two repositories; exact full checks precede serial prom
 	const cleaned = await f.runner.action({ id: f.request.id, action: "cleanup" }, f.root);
 	assert.equal(cleaned.status, "cleaned", cleaned.failure ?? "");
 	assert.equal((await f.runner.action({ id: f.request.id, action: "cleanup" }, f.root)).status, "cleaned");
+});
+
+test("native workspace worker holds the exact process lease and returns both checked candidates without a tab", async (t) => {
+	const f = await fixture(t);
+	const script = join(f.root, "worker.cjs");
+	await writeFile(script, `const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const lease = process.env.PI_SUBAGENT_PROCESS_LEASE;
+if (fs.fstatSync(3).ino !== fs.statSync(lease).ino) throw Error("wrong child lease");
+const holders = execFileSync("lsof", ["-w", "-nP", "-a", "-p", String(process.pid), "-F", "p", "--", lease], {encoding:"utf8"});
+if (!holders.includes("p" + process.pid)) throw Error("missing worker lease");
+const prompt = process.argv.at(-1);
+const selection = /Work only in these selected worktrees: (\\{[^\\n]+?\\})\\. Commit/.exec(prompt);
+const paths = selection ? JSON.parse(selection[1]) : {repo:process.cwd()};
+for (const cwd of Object.values(paths)) {
+ fs.writeFileSync(cwd + "/file.txt", "native");
+ execFileSync("git", ["commit", "-am", "change"], {cwd});
+}
+const answer = {role:"assistant", content:[{type:"text", text:"committed"}], stopReason:"stop"};
+fs.appendFileSync(process.argv[process.argv.indexOf("--session")+1], [
+ {type:"message", id:"user", message:{role:"user", content:[{type:"text", text:prompt}]}},
+ {type:"message", id:"answer", parentId:"user", message:answer}
+].map(x=>JSON.stringify(x)).join("\\n") + "\\n");
+console.log(JSON.stringify({type:"message_end",message:answer}));
+console.log(JSON.stringify({type:"agent_settled",aborted:false}));`);
+	const old = { script: process.argv[1], title: process.title, marker: process.env.PI_CODING_AGENT };
+	process.argv[1] = script;
+	process.title = "pi";
+	process.env.PI_CODING_AGENT = "true";
+	let executor;
+	try { executor = createEphemeralSubagentExecutor({ maxConcurrency: 1, timeout: { idleMs: 10_000, maxMs: 30_000 } }); }
+	finally {
+		process.argv[1] = old.script;
+		process.title = old.title;
+		if (old.marker === undefined) delete process.env.PI_CODING_AGENT; else process.env.PI_CODING_AGENT = old.marker;
+	}
+	const coordinator = { ...f.options.coordinator, async acquireLaunch(...args: Parameters<CoordinatorRuntime["acquireLaunch"]>) {
+		const handle = await f.options.coordinator.acquireLaunch(...args);
+		return { ...handle, launch: { ...handle.launch, args: ["--no-session"] } };
+	} };
+	const host = new NativeHostRuntime(f.host, coordinator, executor, new CheckedGitRuntime(), f.agentDir);
+	const runner = new WorkspaceRunner({ ...f.options, coordinator, host: () => host });
+	const result = await runner.execute(f.request, f.root);
+	assert.equal(result.status, "ready", result.failure ?? "");
+	assert.equal(f.launches(), 0);
+	const attempt = Object.values(result.repositories)[0]!.attempt;
+	assert.deepEqual(attempt.allocations.map(item => item.kind), ["worktree", "native"]);
+	assert.equal(attempt.termination?.status, "terminated");
+	assert.equal(Object.keys(result.candidates!).length, 2);
+
+	// Recreate an idle holder after the original coordinator released its in-memory turn.
+	const allocation = attempt.allocations.find(item => item.kind === "native")!;
+	assert.equal(allocation.kind, "native");
+	const holder = spawn(process.execPath, ["-e", `require("node:fs").openSync(process.argv[1], "r"); process.stdout.write("ready"); setInterval(() => {}, 1000)`, allocation.leasePath], { stdio: ["ignore", "pipe", "ignore"] });
+	const exited = once(holder, "exit");
+	t.after(() => { if (holder.exitCode === null && holder.signalCode === null) holder.kill(); });
+	await once(holder.stdout, "data");
+	const context = { signal: AbortSignal.timeout(10_000) };
+	const recovered = new NativeHostRuntime(f.host, coordinator, executor, new CheckedGitRuntime(), f.agentDir);
+	const input = { task: f.request.tasks[0]!, workerId: allocation.agentName, attempt, candidate: attempt.termination!.candidate };
+	assert.equal((await recovered.reconcileWorkerTermination(input, context)).outcome, "active");
+	assert.equal((await recovered.terminateWorker(input, context)).outcome, "terminated");
+	assert.equal((await exited)[1], "SIGTERM");
+
+	const isolated = new IsolatedRunner(coordinator, host, new CheckedGitRuntime(), new FileRunStore(f.agentDir), executor, policy);
+	const request = { mode: "isolated", id: "scalar-change", goal: "Change one repository.", tasks: [{
+		id: "change", kind: "changeset", role: "implementer", modelClass: "balanced", requirements: "Change file.txt.", deliverable: "A commit.",
+		dependsOn: [], contextFrom: [], checks: [{ command: "git", args: ["diff", "--exit-code"] }],
+	}], finalChecks: [{ command: "git", args: ["diff", "--exit-code"] }] };
+	const ready = await isolated.execute(request, f.repositories.service);
+	const candidate = ready.state.integration.candidates[0];
+	assert.ok(candidate, ready.text + JSON.stringify(ready.state.tasks));
+	const rejected = await isolated.stage({ id: request.id, action: "reject", generation: 1, taskId: "change", attempt: candidate.attempt,
+		candidate: candidate.tip, expectedTip: ready.state.main }, f.repositories.service);
+	const task = rejected.state.tasks[0]!;
+	assert.equal(task.kind, "changeset");
+	assert.equal(task.attempts[0]!.termination?.status, "terminated");
 });
 
 test("dirty Main is preserved during worker execution and blocks every target before promotion", async (t) => {
@@ -340,4 +426,89 @@ for (const check of [
 	assert.match(state.failure!, /test script changed: client/);
 	assert.equal((await f.reload().status(f.root, f.request.id)).failure, state.failure);
 	assert.equal(JSON.parse(await readFile(join(f.repositories.client, "package.json"), "utf8")).scripts.test, "echo changed");
+});
+
+test("registered workspace tool only inspects and explicitly cleans promoted owned resources", async (t) => {
+	let releaseCalls = 0;
+	class InterruptedCleanup extends IntegrationGit {
+		override async release(...args: Parameters<IntegrationGit["release"]>) {
+			if (++releaseCalls === 1) return { outcome: "blocked" as const, failure: "cleanup interrupted" };
+			return await super.release(...args);
+		}
+	}
+	const f = await fixture(t, new InterruptedCleanup());
+	await assert.rejects(createWorkspaceCleanupRunner(f.agentDir).action({ id: f.request.id, action: "stage" }, f.root), /only workspace cleanup/);
+	let tool!: { parameters: Parameters<typeof Check>[0]; execute(id: string, params: unknown, signal: AbortSignal | undefined, update: undefined, ctx: { cwd: string }): Promise<{ details: WorkspaceState }> };
+	registerWorkspaceExtension({ registerTool(value: typeof tool) { tool = value; } } as unknown as ExtensionAPI, f.runner);
+	const call = (params: unknown) => tool.execute("call", params, undefined, undefined, { cwd: f.root });
+	const request = (action: string) => ({ id: f.request.id, action });
+	let state = await staged(f);
+	f.host.planHostAllocation = async () => assert.fail("cleanup must not plan a host allocation");
+	f.host.allocateHost = async () => assert.fail("cleanup must not allocate a host resource");
+	assert.equal((await call(request("status"))).details.status, "validated");
+	assert.equal(Check(tool.parameters, { id: f.request.id }), false);
+	for (const action of ["stage", "validate", "promote", "resume", "reconcile", "abort"]) {
+		assert.equal(Check(tool.parameters, request(action)), false);
+		await assert.rejects(call(request(action)), /only status and cleanup/);
+	}
+	await assert.rejects(call({ ...request("cleanup"), expected: state.tips }), /only status and cleanup/);
+	state = (await call(request("cleanup"))).details;
+	assert.equal(state.status, "validated");
+	assert.match(state.failure!, /requires all repositories to be promoted/);
+	state = await f.runner.action({ id: f.request.id, action: "promote", expected: state.tips }, f.root);
+	assert.equal(state.status, "promoted", state.failure ?? "");
+	const statePath = join(f.agentDir, "config", "pi-subagent", "workspace-state", createHash("sha256").update(f.root).digest("hex"), f.request.id, "state.json");
+	const original = await readFile(statePath, "utf8");
+	const incomplete = JSON.parse(original) as WorkspaceState;
+	delete incomplete.repositories.client!.promotion;
+	await writeFile(statePath, JSON.stringify(incomplete));
+	state = (await call(request("cleanup"))).details;
+	assert.match(state.failure!, /complete promotion receipts/);
+	assert.equal(releaseCalls, 0);
+	const unowned = JSON.parse(original) as WorkspaceState;
+	unowned.repositories.client!.allocation = "allocating";
+	await writeFile(statePath, JSON.stringify(unowned));
+	state = (await call(request("cleanup"))).details;
+	assert.match(state.failure!, /owned integration worktrees/);
+	assert.equal(releaseCalls, 0);
+	await writeFile(statePath, original);
+	const uncertain = JSON.parse(original) as WorkspaceState;
+	uncertain.repositories.service!.attempt.termination!.status = "unknown";
+	await writeFile(statePath, JSON.stringify(uncertain));
+	const reconcile = f.host.reconcileWorkerTermination;
+	f.host.reconcileWorkerTermination = async () => ({ outcome: "unknown", failure: "worker stop is uncertain" });
+	state = (await call(request("cleanup"))).details;
+	assert.match(state.failure!, /worker stop is uncertain/);
+	assert.equal(releaseCalls, 0);
+	f.host.reconcileWorkerTermination = reconcile;
+	await writeFile(statePath, original);
+	await writeFile(join(f.repositories.client, "dirty.txt"), "retain");
+	state = (await call(request("cleanup"))).details;
+	assert.match(state.failure!, /dirty|not clean|changes/i);
+	assert.equal(releaseCalls, 0);
+	await rm(join(f.repositories.client, "dirty.txt"));
+	state = (await call(request("cleanup"))).details;
+	assert.equal(state.status, "promoted");
+	assert.match(state.failure!, /cleanup interrupted/);
+	assert.equal(f.launches(), 1);
+
+	// Resume through the production registration and runtime after host cleanup was saved.
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = f.agentDir;
+	t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
+	registerWorkspaceExtension({ registerTool(value: typeof tool) { tool = value; } } as unknown as ExtensionAPI);
+	const worker = state.repositories.service!.attempt.allocations.find((item) => item.kind === "worktree")!;
+	assert.equal(worker.kind, "worktree");
+	const dirtyWorker = join(worker.worktree!.path, "retained.txt");
+	await writeFile(dirtyWorker, "retain worker data");
+	state = (await call(request("cleanup"))).details;
+	assert.equal(state.status, "promoted");
+	assert.match(state.failure!, /not clean|clean candidate changed|untracked or tracked changes/);
+	assert.equal(await readFile(dirtyWorker, "utf8"), "retain worker data");
+	await rm(dirtyWorker);
+	state = (await call(request("cleanup"))).details;
+	assert.equal(state.status, "cleaned", state.failure ?? "");
+	assert.equal((await call(request("cleanup"))).details.status, "cleaned");
+	assert.equal(f.launches(), 1);
+	for (const path of Object.values(f.repositories)) assert.equal(git(path, "worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree ")).length, 1);
 });

@@ -1,3 +1,4 @@
+import { expandChainTask, prerequisitePacket, type AnswerReference } from "./prerequisite-evidence.ts";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readlink } from "node:fs/promises";
@@ -6,9 +7,8 @@ import { DISPLAY_TEXT_CONTRACT } from "@henryqw/pi-subagent";
 import { PROFILE_NAMES } from "@henryqw/pi-task-models";
 import { Type, type Static } from "typebox";
 import { Check, Errors } from "typebox/value";
+import { runProcess } from "../dist/process.js";
 import { runGit } from "../dist/git-process.js";
-import { ExecuteRequestSchema, parseExecuteRequest, type ExecuteRequest } from "../dist/schema.js";
-import { WorkspaceRequestSchema, parseWorkspaceRequest, type WorkspaceRequest } from "../dist/workspace-schema.js";
 import { RepositorySelectionSchema, parseRepositorySelection, type RepositorySelection } from "../dist/workspace-scope.js";
 
 export const MAX_WORKFLOW_ENTRIES = 8;
@@ -29,7 +29,7 @@ const DirectKindSchema = Type.Enum(["text"], { type: "string" });
 /** Main's honest per-task classification; only `write` reserves the checkout. Nothing enforces `read`. */
 export const DIRECT_ACCESS = ["read", "write"] as const;
 export type DirectAccess = (typeof DIRECT_ACCESS)[number];
-const ACCESS_GUIDANCE = `Declare "write" when the task may change files, Git state, or external resources, otherwise "read". "read" is not enforced (no sandbox): it skips checkout admission and runs concurrently. Use mode isolated for checked writes.`;
+const ACCESS_GUIDANCE = `Declare "write" when the task may change files, Git state, or external resources, otherwise "read". "read" is not enforced (no sandbox): it skips checkout admission and runs concurrently.`;
 const AccessSchema = Type.Enum(DIRECT_ACCESS, { type: "string", description: "Use write for any potential mutation. Read is unsandboxed." });
 const DryRunSchema = Type.Boolean({ description: "Validate and preview without launching." });
 const ContinueFromSchema = Type.String({ pattern: "^D[1-9][0-9]*\\.[1-9][0-9]*$", description: "Resume the same Role and saved session, such as D7.1." });
@@ -37,8 +37,18 @@ const ContinueFromSchema = Type.String({ pattern: "^D[1-9][0-9]*\\.[1-9][0-9]*$"
 const PathsSchema = Type.Array(Type.String({ minLength: 1 }), {
 	minItems: 1,
 	maxItems: 32,
-	description: "Write scope globs relative to the repo. Report only.",
+	description: "Direct writes only. Report scope globs relative to the repo. Omit for reads.",
 });
+
+export const VERIFICATION_LIMITS = { checks: 3, args: 32, argLength: 1024, criterionLength: 1000, timeoutMs: 2_147_483_647, outputBytes: 8192 } as const;
+const VerificationSchema = Type.Object({
+	criteria: Type.String({ minLength: 1, maxLength: VERIFICATION_LIMITS.criterionLength, description: "Acceptance criteria for the writer and correction." }),
+	checks: Type.Array(Type.Object({
+		executable: Type.String({ minLength: 1, maxLength: VERIFICATION_LIMITS.argLength }),
+		args: Type.Array(Type.String({ maxLength: VERIFICATION_LIMITS.argLength }), { maxItems: VERIFICATION_LIMITS.args }),
+		timeoutMs: Type.Integer({ minimum: 1, maximum: VERIFICATION_LIMITS.timeoutMs, description: "Requested check deadline in milliseconds, capped by the configured worker maximum runtime." }),
+	}, { additionalProperties: false }), { minItems: 1, maxItems: VERIFICATION_LIMITS.checks }),
+}, { additionalProperties: false, description: "Writer acceptance checks; exit zero passes. At most one correction follows a definite failure." });
 
 export const DelegationSchema = Type.Object({
 	role: RoleSchema,
@@ -46,62 +56,59 @@ export const DelegationSchema = Type.Object({
 	task: TaskSchema,
 	access: AccessSchema,
 	paths: Type.Optional(PathsSchema),
+	verification: Type.Optional(VerificationSchema),
 	continueFrom: Type.Optional(ContinueFromSchema),
 	kind: Type.Optional(DirectKindSchema),
 	model: Type.Optional(ModelSchema),
 	modelClass: Type.Optional(ModelClassSchema),
 }, { additionalProperties: false });
 
+const GraphDelegationSchema = Type.Object({
+	...DelegationSchema.properties,
+	dependsOn: Type.Optional(Type.Array(TaskNameSchema, { maxItems: MAX_WORKFLOW_ENTRIES - 1, description: "Names of prerequisite tasks" })),
+}, { additionalProperties: false });
+
 export const DirectWorkflowSchema = Type.Object({
 	mode: Type.Literal("direct"),
-	wait: Type.Optional(Type.Boolean({ description: "Return the result in this call." })),
+	wait: Type.Optional(Type.Boolean({ description: "Direct mode only. Return the result in this call." })),
 	repositories: Type.Optional(RepositorySelectionSchema),
 	role: Type.Optional(RoleSchema),
 	name: Type.Optional(TaskNameSchema),
 	task: Type.Optional(TaskSchema),
 	access: Type.Optional(AccessSchema),
 	paths: Type.Optional(PathsSchema),
+	verification: Type.Optional(VerificationSchema),
 	continueFrom: Type.Optional(ContinueFromSchema),
 	kind: Type.Optional(DirectKindSchema),
 	model: Type.Optional(ModelSchema),
 	modelClass: Type.Optional(ModelClassSchema),
-	tasks: Type.Optional(Type.Array(DelegationSchema, { minItems: 1, maxItems: MAX_WORKFLOW_ENTRIES })),
+	tasks: Type.Optional(Type.Array(GraphDelegationSchema, { minItems: 1, maxItems: MAX_WORKFLOW_ENTRIES })),
 	chain: Type.Optional(Type.Array(DelegationSchema, { minItems: 1, maxItems: MAX_WORKFLOW_ENTRIES })),
 }, { additionalProperties: false, description: "Direct mode: exactly one compact single, tasks, or chain workflow" });
 
 const CancelSchema = Type.Object({
 	mode: Type.Literal("cancel"),
-	id: Type.String({ pattern: "^direct-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$" }),
+	id: Type.String({ description: "Cancellation only. Use the workflow ID returned by Pi. Omit id when starting a worker.", pattern: "^direct-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$" }),
 }, { additionalProperties: false });
 
 // Parse each mode with its strict schema; expose a plain object root to tool providers.
-const checkedTask = WorkspaceRequestSchema.properties.tasks.items.properties;
-const checkedCommand = WorkspaceRequestSchema.properties.finalChecks.items.properties;
-const providerChecks = Type.Array(Type.Object({ ...checkedCommand, repository: Type.Optional(checkedCommand.repository) }, { additionalProperties: false }), { maxItems: 32 });
-// The model sees the common checked task fields once. Mode-specific parsers enforce all requirements.
-const providerCheckedTask = Type.Object({ ...checkedTask, kind: Type.Enum(["text", "changeset"], { type: "string" }),
-	checks: Type.Optional(providerChecks), inputs: Type.Optional(RepositorySelectionSchema) }, { additionalProperties: false });
 export const DelegateTaskParameters = Type.Object({
 	...DirectWorkflowSchema.properties,
-	mode: Type.Union([DirectWorkflowSchema.properties.mode, ExecuteRequestSchema.properties.mode, CancelSchema.properties.mode]),
-	id: Type.Optional(Type.Union([ExecuteRequestSchema.properties.id, CancelSchema.properties.id])),
-	goal: Type.Optional(ExecuteRequestSchema.properties.goal),
-	tasks: Type.Optional(Type.Array(Type.Union([DelegationSchema, providerCheckedTask]), { minItems: 1, maxItems: MAX_WORKFLOW_ENTRIES })),
-	finalChecks: Type.Optional(providerChecks),
-	finalJudgment: ExecuteRequestSchema.properties.finalJudgment,
+	mode: Type.Enum(["direct", "cancel"], { type: "string", description: "For direct, use a single role/name/task/access packet OR tasks OR chain. Put packet fields only inside the selected array for batches. Omit unused fields." }),
+	id: Type.Optional(CancelSchema.properties.id),
 	dryRun: Type.Optional(DryRunSchema),
 }, { additionalProperties: false });
 
-export type Delegation = Static<typeof DelegationSchema> & { kind: "text" };
+export type Delegation = Static<typeof GraphDelegationSchema> & { kind: "text" };
 export type WorkflowMode = "single" | "parallel" | "chain";
 export type ParsedWorkflow = (
 	| { mode: "single"; delegations: [Delegation] }
 	| { mode: "parallel"; delegations: Delegation[] }
 	| { mode: "chain"; delegations: Delegation[] }) & { repositories?: RepositorySelection; wait?: true };
-export type ParsedDelegateTask = ({ mode: "cancel"; id: string } | { mode: "direct"; workflow: ParsedWorkflow } | { mode: "isolated"; request: ExecuteRequest } | { mode: "workspace"; request: WorkspaceRequest }) & { dryRun: boolean };
+export type ParsedDelegateTask = ({ mode: "cancel"; id: string } | { mode: "direct"; workflow: ParsedWorkflow }) & { dryRun: boolean };
 
 type DirectInput = Static<typeof DirectWorkflowSchema>;
-const DELEGATION_KEYS = ["role", "name", "task", "access", "paths", "continueFrom", "kind", "model", "modelClass"] as const;
+const DELEGATION_KEYS = ["role", "name", "task", "access", "paths", "verification", "continueFrom", "kind", "model", "modelClass"] as const;
 
 function text(value: string, path: string): string {
 	const normalized = value.trim();
@@ -125,14 +132,24 @@ function normalizePaths(value: Static<typeof DelegationSchema>, path: string): s
 	});
 }
 
-function normalizeDelegation(value: Static<typeof DelegationSchema>, path: string): Delegation {
+function normalizeDelegation(value: Static<typeof GraphDelegationSchema>, path: string): Delegation {
 	const paths = normalizePaths(value, path);
+	if (value.verification && value.access !== "write") throw new Error(`${path}.verification requires access "write".`);
+	if (value.verification) {
+		text(value.verification.criteria, `${path}.verification.criteria`);
+		for (const check of value.verification.checks) {
+			text(check.executable, `${path}.verification.checks.executable`);
+			if (check.args.some((arg) => arg.includes("\0"))) throw new Error("Verification arguments cannot contain NUL.");
+		}
+	}
 	return {
 		role: text(value.role, `${path}.role`),
 		name: normalizeTaskName(value.name, `${path}.name`),
 		task: text(value.task, `${path}.task`),
 		access: value.access,
+		...(value.dependsOn === undefined ? {} : { dependsOn: value.dependsOn.map((name, index) => normalizeTaskName(name, `${path}.dependsOn[${index}]`)) }),
 		...(paths === undefined ? {} : { paths }),
+		...(value.verification === undefined ? {} : { verification: value.verification }),
 		...(value.continueFrom === undefined ? {} : { continueFrom: value.continueFrom }),
 		kind: "text",
 		...(value.model === undefined ? {} : { model: text(value.model, `${path}.model`) }),
@@ -170,7 +187,7 @@ export function parseWorkflow(value: unknown): ParsedWorkflow {
 	}
 	if (!Check(DirectWorkflowSchema, value)) {
 		const issue = Errors(DirectWorkflowSchema, value)[0];
-		throw new Error(`direct workflow must match the declared tool schema${issue ? ` at ${issue.instancePath || "/"}: ${issue.message}` : ""}. Direct mode returns task answers without checked integration; use mode isolated for changesets.`);
+		throw new Error(`direct workflow must match the declared tool schema${issue ? ` at ${issue.instancePath || "/"}: ${issue.message}` : ""}. Direct mode returns task answers without checked integration in the shared checkout.`);
 	}
 	if (!mode) throw new Error("direct workflow must select exactly one of single, tasks, or chain.");
 	const input = value as DirectInput;
@@ -178,6 +195,7 @@ export function parseWorkflow(value: unknown): ParsedWorkflow {
 	const workflow: ParsedWorkflow = mode === "single" ? { mode, delegations: [normalizeDelegation(input as Static<typeof DelegationSchema>, "workflow")] }
 		: mode === "parallel" ? { mode, delegations: input.tasks!.map((item, index) => normalizeDelegation(item, `tasks[${index}]`)) }
 		: { mode, delegations: input.chain!.map((item, index) => normalizeDelegation(item, `chain[${index}]`)) };
+	if (mode === "parallel" && workflow.delegations.some(({ dependsOn }) => dependsOn !== undefined)) validateGraph(workflow.delegations);
 	if (input.wait) workflow.wait = true;
 	if (input.repositories) {
 		workflow.repositories = parseRepositorySelection(input.repositories);
@@ -186,6 +204,38 @@ export function parseWorkflow(value: unknown): ParsedWorkflow {
 	const continued = workflow.delegations.flatMap(({ continueFrom }) => continueFrom === undefined ? [] : [continueFrom]);
 	if (new Set(continued).size !== continued.length) throw new Error("A direct request may continue each worker at most once.");
 	return workflow;
+}
+
+/** Graph semantics apply only when a task explicitly supplies dependsOn. */
+export const isDependencyGraph = (workflow: ParsedWorkflow): boolean =>
+	workflow.mode === "parallel" && workflow.delegations.some(({ dependsOn }) => dependsOn !== undefined);
+
+function validateGraph(delegations: readonly Delegation[]): void {
+	const byName = new Map<string, Delegation>();
+	for (const task of delegations) {
+		if (byName.has(task.name)) throw new Error(`Duplicate task name ${JSON.stringify(task.name)} in dependency graph.`);
+		byName.set(task.name, task);
+	}
+	for (const task of delegations) {
+		const seen = new Set<string>();
+		for (const name of task.dependsOn ?? []) {
+			if (name === task.name) throw new Error(`Task ${JSON.stringify(task.name)} cannot depend on itself.`);
+			if (seen.has(name)) throw new Error(`Duplicate dependency ${JSON.stringify(name)} for ${JSON.stringify(task.name)}.`);
+			if (!byName.has(name)) throw new Error(`Unknown dependency ${JSON.stringify(name)} for ${JSON.stringify(task.name)}.`);
+			seen.add(name);
+		}
+	}
+	const visiting = new Set<string>();
+	const visited = new Set<string>();
+	const visit = (name: string) => {
+		if (visiting.has(name)) throw new Error(`Dependency cycle includes ${JSON.stringify(name)}.`);
+		if (visited.has(name)) return;
+		visiting.add(name);
+		for (const dependency of byName.get(name)!.dependsOn ?? []) visit(dependency);
+		visiting.delete(name);
+		visited.add(name);
+	};
+	for (const name of byName.keys()) visit(name);
 }
 
 /** A direct request is a writer request when any task declares write access. */
@@ -205,8 +255,7 @@ export function parseDelegateTask(value: unknown): ParsedDelegateTask {
 		value = rest;
 	}
 	if (value && typeof value === "object" && !Array.isArray(value) && (value as { mode?: unknown }).mode === "isolated") {
-		if (Object.hasOwn(value, "repositories")) return { mode: "workspace", request: parseWorkspaceRequest(value), dryRun };
-		return { mode: "isolated", request: parseExecuteRequest(value), dryRun };
+		throw new Error("Isolated delegation is retired. Use mode direct for a task in the existing checkout.");
 	}
 	return { mode: "direct", workflow: parseWorkflow(value), dryRun };
 }
@@ -255,18 +304,26 @@ export async function snapshotCheckout(cwd: string): Promise<CheckoutSnapshot | 
 	const root = top.stdout.trim();
 	if (top.code !== 0 || !root) throw new Error(`git rev-parse exited ${top.code}: ${top.stderr.trim() || "no diagnostic"}`);
 	const head = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], [0, 1])).stdout.trim() || undefined;
-	// Porcelain paths are repository-relative; an index or worktree rename or copy lists its source after the destination.
-	const fields = (await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).stdout.split("\0");
+	// Porcelain v2 includes index object IDs, modes and all conflict stages in one Git read.
+	const status = await runProcess("git", ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all"], { cwd: root, timeoutMs: 30_000 });
+	if (status.code !== 0 || status.killed || status.stdoutTruncated) throw new Error(`Incomplete Git status: ${status.stderr.trim() || "status failed or exceeded the output limit"}`);
+	const fields = status.stdout.split("\0");
 	const entries = new Map<string, string>();
 	for (let index = 0; index < fields.length; index++) {
-		const field = fields[index]!;
-		if (!field) continue;
-		const status = field.slice(0, 2);
-		entries.set(field.slice(3), status);
-		if (/[RC]/.test(status)) entries.set(fields[++index]!, status);
+		const record = fields[index]!;
+		if (!record || record.startsWith("# ") || record.startsWith("! ")) continue;
+		// Fixed metadata fields precede the unescaped path, which can contain any whitespace.
+		const pattern = { "1": /^((?:[^ ]+ ){8})([\s\S]+)$/, "2": /^((?:[^ ]+ ){9})([\s\S]+)$/, u: /^((?:[^ ]+ ){10})([\s\S]+)$/, "?": /^(\? )([\s\S]+)$/ }[record[0]!];
+		const match = pattern?.exec(record);
+		if (!match) throw new Error("Invalid Git status record");
+		entries.set(match[2]!, match[1]!);
+		if (record.startsWith("2 ")) {
+			const original = fields[++index];
+			if (!original) throw new Error("Missing original path in Git rename record");
+			entries.set(original, match[1]!);
+		}
 	}
-	// Status alone misses a further edit to a path that was already dirty.
-	for (const [path, status] of entries) entries.set(path, `${status} ${await contentIdentity(posix.join(root, path))}`);
+	for (const [path, metadata] of entries) entries.set(path, metadata + await contentIdentity(posix.join(root, path)));
 	const fingerprint = createHash("sha256").update(JSON.stringify([head ?? null, [...entries].sort()])).digest("hex");
 	return { ...(head === undefined ? {} : { head }), entries, fingerprint };
 }
@@ -317,7 +374,7 @@ export async function checkoutNote(cwd: string, before: CheckoutSnapshot | Error
 	}
 }
 
-export type WorkflowEntry = { id: string; index: number; delegation: Delegation };
+export type WorkflowEntry = { id: string; index: number; delegation: Delegation; references?: (AnswerReference | undefined)[] };
 export function identifyWorkflowEntries(toolCallId: string, workflow: ParsedWorkflow): WorkflowEntry[] {
 	return workflow.delegations.map((delegation, index) => ({ id: `${toolCallId}:${workflow.mode}:${index}`, index, delegation }));
 }
@@ -337,6 +394,7 @@ export async function runForegroundWorkflow(
 	entries: readonly WorkflowEntry[],
 	run: DelegationRunner,
 	signal?: AbortSignal,
+	onInvalidTask?: (entry: WorkflowEntry, error: unknown) => void,
 ): Promise<void> {
 	signal?.throwIfAborted();
 	if (mode === "single" || mode === "parallel") {
@@ -346,13 +404,71 @@ export async function runForegroundWorkflow(
 	}
 	let previous = "";
 	for (const entry of entries) {
-		const selected = {
-			...entry,
-			delegation: { ...entry.delegation, task: entry.delegation.task.replaceAll("{previous}", () => previous) },
-		};
+		let task: string;
+		try { task = expandChainTask(entry.delegation.task, previous); }
+		catch (error) {
+			if (!onInvalidTask) throw error;
+			onInvalidTask(entry, error);
+			break;
+		}
+		const selected = { ...entry, delegation: { ...entry.delegation, task } };
 		const output = await runEntry(selected, run);
 		signal?.throwIfAborted();
 		if (output === undefined) break;
 		previous = output;
 	}
+}
+
+/** Dispatch a validated graph. A writer waits for all workers; ready readers can overlap. */
+export async function runDependencyGraph(
+	entries: readonly WorkflowEntry[],
+	run: DelegationRunner,
+	blocked: (entry: WorkflowEntry, prerequisites: readonly string[]) => void,
+	signal?: AbortSignal,
+	canDispatch: () => boolean = () => true,
+	answerReferences: ReadonlyMap<string, AnswerReference> = new Map(),
+): Promise<void> {
+	const results = new Map<string, { success: true; output: string } | { success: false }>();
+	const pending = new Set(entries);
+	const running = new Map<WorkflowEntry, Promise<void>>();
+	let writerRunning = false;
+	const start = (entry: WorkflowEntry) => {
+		pending.delete(entry);
+		const dependencies = entry.delegation.dependsOn ?? [];
+		const { task, references } = prerequisitePacket(entry.delegation.task, dependencies.map((name) => {
+			const output = (results.get(name) as { success: true; output: string }).output;
+			return { name, output, complete: true, fullAnswer: answerReferences.get(name) };
+		}));
+		const write = entry.delegation.access === "write";
+		if (write) writerRunning = true;
+		const promise = (async () => {
+			try { results.set(entry.delegation.name, { success: true, output: await Promise.resolve().then(() => run({ ...entry, references, delegation: { ...entry.delegation, task } })) }); }
+			catch { results.set(entry.delegation.name, { success: false }); }
+			finally { running.delete(entry); if (write) writerRunning = false; }
+		})();
+		running.set(entry, promise);
+	};
+	while (pending.size || running.size) {
+		if (!signal?.aborted) {
+			let changed = true;
+			while (changed) {
+				changed = false;
+				for (const entry of pending) {
+					const dependencies = entry.delegation.dependsOn ?? [];
+					const failed = dependencies.filter((name) => results.get(name)?.success === false);
+					if (failed.length) {
+						pending.delete(entry); results.set(entry.delegation.name, { success: false }); blocked(entry, failed); changed = true;
+						continue;
+					}
+					if (!canDispatch() || !dependencies.every((name) => results.has(name)) || writerRunning) continue;
+					if (entry.delegation.access === "write" && running.size) continue;
+					start(entry); changed = true;
+					if (writerRunning) break;
+				}
+			}
+		}
+		if (!running.size) break;
+		await Promise.race(running.values());
+	}
+	signal?.throwIfAborted();
 }

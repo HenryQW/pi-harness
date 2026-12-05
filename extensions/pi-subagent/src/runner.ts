@@ -111,7 +111,8 @@ export type WorkerTabAllocationResult =
 export type AgentAllocationResult =
 	| { kind: "agent"; outcome: "owned" }
 	| AllocationFailureResult<"agent">;
-export type HostAllocationResult = WorkspaceAllocationResult | WorkerTabAllocationResult | AgentAllocationResult;
+export type NativeAllocationResult = { kind: "native"; outcome: "owned"; leaseIdentity: string } | AllocationFailureResult<"native">;
+export type HostAllocationResult = NativeAllocationResult | WorkspaceAllocationResult | WorkerTabAllocationResult | AgentAllocationResult;
 export type AllocationResult = WorktreeAllocationResult | HostAllocationResult;
 
 export type AllocationReconciliation<Kind extends AllocationKind = AllocationKind> =
@@ -212,6 +213,7 @@ export type HostAllocationKind = Exclude<AllocationKind, "worktree">;
 export type HostCleanupKind = Extract<CleanupKind, "worker_tab" | "workspace">;
 
 export interface HostRuntime {
+	allocationKinds?(attempt: TaskAttempt): readonly HostAllocationKind[];
 	planHostAllocation(input: {
 		readonly requestId: ExecuteRequest["id"];
 		readonly goal: ExecuteRequest["goal"];
@@ -229,6 +231,7 @@ export interface HostRuntime {
 	}, context: OperationContext): Promise<HostAllocationResult>;
 	reconcileHostAllocation(input: { requestId: ExecuteRequest["id"]; intent: HostAllocationIntent; task: TaskRequest; attempt: TaskAttempt }, context: OperationContext): Promise<AllocationReconciliation<HostAllocationKind>>;
 	runWorker(input: {
+		policy?: ExecutionPolicySnapshot;
 		readonly goal: ExecuteRequest["goal"];
 		readonly contexts: readonly TextTaskContext[];
 		task: TaskRequest;
@@ -528,7 +531,7 @@ function runtimeToken(value: unknown): string {
 
 function runtimeHostAllocationPlan(plan: HostAllocationPlan, kind: Exclude<AllocationKind, "worktree">): HostAllocationPlan {
 	if (!plan || typeof plan !== "object" || plan.kind !== kind) throw new Error(`${kind} allocation planning returned the wrong kind.`);
-	const fields = kind === "workspace"
+	const fields = kind === "native" ? ["agentName", "worktreeCwd", "leasePath"] as const : kind === "workspace"
 		? ["label", "worktreeCwd", "mainRoot", "repoKey", "herdrRepoRoot"] as const
 		: kind === "worker_tab"
 			? ["label", "workspaceId", "workspaceRootTabId", "workspaceRootPaneId", "worktreeCwd", "leasePath"] as const
@@ -641,7 +644,7 @@ function hasPassingPreliminaryEvidence(request: ChangesetTaskRequest, attempt: T
 		&& (!request.judgment || reviewEvidencePasses(attempt.preliminaryReview, "preliminary",
 			request.judgment.criterion, attempt.candidateBase, attempt.candidate))
 		&& !attempt.prompts.some((prompt) => prompt.status === "ambiguous")
-		&& allocationByKind(attempt, "agent")?.agentName && !attempt.termination);
+		&& ownedWorker(attempt)?.agentName && !attempt.termination);
 }
 
 function changesetTaskState(state: RunState, id: string): ChangesetTaskState {
@@ -673,6 +676,10 @@ function allocationByKind<Kind extends AllocationKind>(attempt: TaskAttempt, kin
 	);
 }
 
+function ownedWorker(attempt: TaskAttempt) {
+	return allocationByKind(attempt, "native") ?? allocationByKind(attempt, "agent");
+}
+
 function applyOwnedAllocationResult(intent: AllocationIntent, result: AllocationResult): void {
 	if (result.kind !== intent.kind) throw new Error(`${intent.kind} allocation returned the wrong result kind.`);
 	if (result.outcome !== "owned") throw new Error(`${intent.kind} allocation did not return an owned result.`);
@@ -690,7 +697,9 @@ function applyOwnedAllocationResult(intent: AllocationIntent, result: Allocation
 		requireExactAllocationText(result.paneId, "Worker-tab allocation paneId");
 		intent.tabId = result.tabId;
 		intent.paneId = result.paneId;
-	} else if (intent.kind !== "agent" || result.kind !== "agent") {
+	} else if (intent.kind === "native" && result.kind === "native") {
+		intent.leaseIdentity = result.leaseIdentity;
+	} else if (intent.kind !== "agent") {
 		throw new Error(`${intent.kind} allocation result could not be matched to its persisted plan.`);
 	}
 	intent.status = "owned";
@@ -1447,7 +1456,7 @@ export class IsolatedRunner {
 				task.status = "needs_attention";
 				task.failure = action.action === "revise" ? action.instruction : "Main rejected this candidate; owned resources remain recorded.";
 				await this.saveProductive(handle); // Freeze before touching the exact worker.
-				if (action.action === "reject" && allocationByKind(attempt!, "agent")) {
+				if (action.action === "reject" && ownedWorker(attempt!)) {
 					if (await this.terminateWithSafety(handle, task, attempt!, action.candidate, scope.signal)) task.status = "rejected";
 					else this.attention(task, `Worker termination is unproved: ${attempt!.termination!.failure}`);
 					await this.saveProductive(handle);
@@ -2175,7 +2184,7 @@ export class IsolatedRunner {
 	private async terminateAbortedAttempt(handle: RunStateHandle, task: ChangesetTaskState, attempt: TaskAttempt,
 		signal?: AbortSignal, deadline = this.coordinatorRuntime.now() + TERMINATION_SAFETY_BUDGET_MS,
 		current?: () => boolean): Promise<void> {
-		if (!allocationByKind(attempt, "agent")?.agentName || attempt.termination?.status === "terminated") return;
+		if (!ownedWorker(attempt)?.agentName || attempt.termination?.status === "terminated") return;
 		await this.proveTermination(handle, task, attempt, this.terminationCandidate(attempt),
 			async () => await handle.save(), signal, deadline, current);
 	}
@@ -2194,7 +2203,7 @@ export class IsolatedRunner {
 		if (!task || !attempt) return;
 		await verify();
 		await this.terminateAbortedAttempt(handle, task, attempt, undefined, undefined, current);
-		if (allocationByKind(attempt, "agent") && attempt.termination?.status !== "terminated") throw new Error("Worker termination remains unproved.");
+		if (ownedWorker(attempt) && attempt.termination?.status !== "terminated") throw new Error("Worker termination remains unproved.");
 		const scope = new DeadlineScope(this.coordinatorRuntime.now() + CLEANUP_SAFETY_BUDGET_MS, () => this.coordinatorRuntime.now());
 		try {
 			for (const step of attempt.cleanup) {
@@ -2295,7 +2304,7 @@ export class IsolatedRunner {
 						if (attempt.allocations.some((item) => item.status === "allocating" || item.status === "unknown")) {
 							throw new Error("Allocation ownership is uncertain; preserve the recorded resources for inspection.");
 						}
-						if (allocationByKind(attempt, "agent") && attempt.termination?.status !== "terminated") {
+						if (ownedWorker(attempt) && attempt.termination?.status !== "terminated") {
 							throw new Error("Exact worker termination remains unproved.");
 						}
 						if (expected && attempt.termination && attempt.termination.candidate.head !== expected.head
@@ -2540,7 +2549,7 @@ export class IsolatedRunner {
 		const request = changesetTaskRequest(state, task.taskId);
 		const attempt = latestAttempt(task);
 		try {
-			for (const kind of ALLOCATION_KINDS) {
+			for (const kind of this.hostRuntime.allocationKinds ? ["worktree" as const, ...this.hostRuntime.allocationKinds(attempt)] : ALLOCATION_KINDS) {
 				if (allocationByKind(attempt, kind)) continue;
 				let intent: AllocationIntent;
 				if (kind === "worktree") {
@@ -2818,7 +2827,7 @@ export class IsolatedRunner {
 		const state = handle.state;
 		const request = changesetTaskRequest(state, task.taskId);
 		const attempt = latestAttempt(task);
-		const workerId = allocationByKind(attempt, "agent")?.agentName;
+		const workerId = ownedWorker(attempt)?.agentName;
 		if (!workerId) throw new Error("Worker launch has no durably recorded agent ID.");
 		let kind: "initial" | "correction" | "followup" = initialKind;
 		let failure = task.failure;
@@ -2889,6 +2898,7 @@ export class IsolatedRunner {
 			let worker: WorkerResult;
 			try {
 				worker = await this.callProductive(handle, scope, async (context) => await this.hostRuntime.runWorker({
+					policy: state.policy,
 					goal: state.request.goal,
 					contexts: resolveTextTaskContexts(state, request),
 					task: request,
@@ -2968,7 +2978,7 @@ export class IsolatedRunner {
 						task.status = "working";
 						continue;
 					}
-					const workerId = allocationByKind(attempt, "agent")?.agentName;
+					const workerId = ownedWorker(attempt)?.agentName;
 					if (!workerId || attempt.termination || !attempt.candidate || !attempt.candidateBase
 						|| !checkBatchPasses(attempt.preliminaryChecks, request.checks, attempt.candidate)) {
 						throw new Error("Readiness requires an exact live owned worker and passing candidate lineage.");
@@ -3030,7 +3040,7 @@ export class IsolatedRunner {
 		candidate: WorkspaceIdentity, save: () => Promise<void>, signal?: AbortSignal,
 		deadline = this.coordinatorRuntime.now() + TERMINATION_SAFETY_BUDGET_MS, current?: () => boolean): Promise<void> {
 		if (attempt.termination?.status === "terminated") return;
-		const workerId = attempt.termination?.workerId ?? allocationByKind(attempt, "agent")?.agentName;
+		const workerId = attempt.termination?.workerId ?? ownedWorker(attempt)?.agentName;
 		if (!workerId) throw new Error("Worker termination requires an exact durably owned agent ID.");
 		const input = { task: changesetTaskRequest(handle.state, task.taskId), attempt, workerId,
 			candidate: attempt.termination?.candidate ?? candidate };
@@ -3077,7 +3087,7 @@ export class IsolatedRunner {
 				await this.terminateWithSafety(handle, task, attempt, candidate, outerSignal, safetyDeadline, true));
 		}
 		const save = async () => lifecycleLocked ? await handle.save() : await this.saveProductive(handle);
-		const workerId = allocationByKind(attempt, "agent")?.agentName;
+		const workerId = ownedWorker(attempt)?.agentName;
 		if (!workerId) throw new Error("Safety termination requires an exact durably owned agent ID.");
 		attempt.termination = { status: "terminating", workerId, candidate };
 		await save();
@@ -3299,7 +3309,7 @@ export class IsolatedRunner {
 				contexts: resolveTextTaskContexts(handle.state, request),
 				task: request,
 				kind: "correction",
-				worktreeCwd: allocationByKind(attempt, "agent")?.worktreeCwd ?? "",
+				worktreeCwd: ownedWorker(attempt)?.worktreeCwd ?? "",
 				failure: task.failure,
 				...(instruction === undefined ? {} : { instruction }),
 			});
@@ -3309,7 +3319,7 @@ export class IsolatedRunner {
 			task.status = "working";
 			await this.driveWorkerSafely(handle, task, scope, "correction", instruction);
 		} else {
-			if (attempt.termination || allocationByKind(attempt, "agent")) {
+			if (attempt.termination || ownedWorker(attempt)) {
 				throw new Error("A promptless attempt with a terminated or potentially active saved agent cannot be retried productively.");
 			}
 			for (const intent of attempt.allocations.filter((item) => item.status !== "owned")) {
@@ -3568,7 +3578,7 @@ export class IsolatedRunner {
 		}
 		const control = new FollowupControl((instruction) => {
 			const attempt = latestAttempt(task);
-			const agent = allocationByKind(attempt, "agent");
+			const agent = ownedWorker(attempt);
 			if (!agent) throw new Error("Worker launch has no durably recorded agent allocation.");
 			buildChangesetTaskPrompt({
 				goal: handle.state.request.goal,

@@ -4,14 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { directRoleTask, findRole, loadRoleCatalog, parseRoleName, registerRoleDefaultsReporting, type RoleName } from "../src/index.ts";
-import { parseExecuteRequest } from "../src/schema.ts";
+import { parseDelegateTask } from "../extensions/workflow.ts";
 
-test("README isolated request passes production graph admission", async () => {
+test("README delegates in the shared checkout", async () => {
 	const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
 	const examples = [...readme.matchAll(/```json\n([\s\S]*?)```/g)].map((match) => JSON.parse(match[1]!));
-	const isolated = examples.filter((example) => example.mode === "isolated");
-	assert.ok(isolated.length > 0);
-	for (const example of isolated) assert.doesNotThrow(() => parseExecuteRequest(example));
+	assert.ok(examples.length > 0);
+	for (const example of examples) assert.equal(parseDelegateTask(example).mode, "direct");
 });
 
 
@@ -155,7 +154,7 @@ test("Role isolation is rejected because mode owns checkout policy", async (t) =
 	await mkdir(rolesDir, { recursive: true });
 	for (const value of ["worktree", "bogus"]) {
 		await writeFile(join(rolesDir, "role.md"), `---\nname: role\ndescription: d\nisolation: ${value}\ntools: []\nextensions: []\nskills: []\n---\nBody.\n`);
-		assert.match(roleError(agentDir), /Role isolation is retired.*mode "isolated"/i);
+		assert.match(roleError(agentDir), /Role isolation is retired/i);
 	}
 });
 

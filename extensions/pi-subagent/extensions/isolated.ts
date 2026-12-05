@@ -1,8 +1,7 @@
-import { basename } from "node:path";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import { capEphemeralSubagentOutput, utf8Prefix, type EphemeralSubagentExecutor } from "../dist/ephemeral.js";
+import { utf8Prefix, type EphemeralExecutorPool } from "../dist/ephemeral.js";
 import {
 	createCanonicalGitRootResolver,
 	createExactJudgmentExecutor,
@@ -11,25 +10,19 @@ import {
 	CheckedGitRuntime,
 	type DirectProcessRunner,
 } from "../dist/git-runtime.js";
+import { NativeHostRuntime } from "../dist/native-host.js";
 import { HerdrHostRuntime } from "../dist/herdr-runtime.js";
 import { inspectPruneCandidates, listHerdrPanes, removePruneCandidates, type PruneGuards, type PruneItem, type PruneProgress } from "../dist/prune.js";
 import { runProcess as directRunProcess } from "../dist/process.js";
 import { RoleLaunchRuntime, type LaunchRuntimeOptions } from "../dist/launch-runtime.js";
-import { IsolatedRunner, nextIntegrationAction, type ExecutePlan, type OperationContext, type RunResponse } from "../dist/runner.js";
+import { IsolatedRunner, type OperationContext, type RunResponse } from "../dist/runner.js";
 import {
 	IdOnlySchema,
-	ResumeRequestParameters,
-	StageRequestSchema,
-	IntegrationActionParameters,
-	parseIntegrationAction,
-	parseStageRequest,
 	parseIdOnly,
 	formatCheckCommand,
-	parseResumeRequest,
 	sameIdentity,
 	StatusOutputSchema,
 	type CheckBatchEvidence,
-	type ExecuteRequest,
 	type ExecutionPolicySnapshot,
 	type ModelClass,
 	type ReviewEvidence,
@@ -60,7 +53,7 @@ export type CreateIsolatedComponents = (options: {
 	pi: ExtensionAPI;
 	context(): ExtensionContext;
 	captureFallbackWarning?: LaunchRuntimeOptions["captureFallbackWarning"];
-	executor: EphemeralSubagentExecutor;
+	executor: EphemeralExecutorPool;
 	policy: ExecutionPolicySnapshot;
 	currentPolicy(): ExecutionPolicySnapshot;
 	onStateSaved(state: RunState): void;
@@ -86,14 +79,13 @@ export const createIsolatedComponents: CreateIsolatedComponents = ({
 		context,
 		captureFallbackWarning,
 		resolveRoot,
-		preflightHost: async ({ root }, operation) => await host.preflightHost({ root }, operation),
 		inspectMainBase: async (input, operation) => await git.inspectMainBase(input, operation),
 	});
 	return {
 		resolveRoot,
 		runner: new IsolatedRunner(
 			coordinator,
-			host,
+			new NativeHostRuntime(host, coordinator, executor, git),
 			git,
 			new FileRunStore(undefined, onStateSaved),
 			executor,
@@ -139,7 +131,8 @@ export function workspaceWidgetLines(state: RunState): string[] | undefined {
 				candidate.kind === "workspace" && candidate.status !== "absent",
 		);
 		const workspaceCleanup = attempt?.cleanup.find((step) => step.kind === "workspace");
-		if (workspaceCleanup?.status === "completed" || (!allocation && !["allocating", "working", "attention"].includes(status))) return [];
+		const nativeWorker = attempt?.allocations.some((item) => item.kind === "native" && item.status === "owned");
+		if (nativeWorker ? ["completed", "aborted", "rejected"].includes(status) : workspaceCleanup?.status === "completed" || (!allocation && !["allocating", "working", "attention"].includes(status))) return [];
 		const symbol = status === "attention" ? "!" : status === "ready" || status === "completed" ? "✓"
 			: ["working", "allocating", "integrating", "cleanup"].includes(status) ? "◌" : "■";
 		const detail = status === "ready" ? "candidate ready · Main not promoted"
@@ -160,6 +153,7 @@ function renderWorkspaceWidget(ctx: ExtensionContext, rowsByRequest: Map<string,
 	const shown = allRows.length > MAX_WORKSPACE_WIDGET_LINES
 		? [...allRows.slice(0, MAX_WORKSPACE_WIDGET_LINES - 1), `+${allRows.length - MAX_WORKSPACE_WIDGET_LINES + 1} more · /subagent`]
 		: allRows;
+	if (ctx.mode === "rpc") { ctx.ui.setWidget(WORKSPACE_WIDGET_KEY, shown.length ? shown : undefined); return; }
 	ctx.ui.setWidget(WORKSPACE_WIDGET_KEY, shown.length ? (_tui, theme) => ({
 		invalidate() {},
 		render(width) {
@@ -293,10 +287,10 @@ function publicNeedsAttention(state: RunState, verdictMaxBytes: number, preferre
 			...(failedReview ? { failedReview } : {}),
 		};
 	}
-	const nextAction = nextIntegrationAction(state);
+	const generation = state.integration.generations.at(-1);
 	return {
 		scope: "request" as const,
-		...(nextAction ? { nextAction } : { failure: "Request needs attention without a task or final failure." }),
+		...(generation ? { nextAction: `Inspect saved integration generation ${generation.number} (${generation.status}) before handling its retained changes.` } : { failure: "Request needs attention without a task or final failure." }),
 	};
 }
 
@@ -319,7 +313,7 @@ function publicState(state: RunState, verdictMaxBytes: number, preferredTaskId?:
 				} } : {}),
 				...(task.kind === "changeset" && state.integration.candidates.length ? { attempts: task.attempts.map((attempt) => ({
 					number: attempt.number, superseded: attempt.superseded === true,
-					workerId: attempt.allocations.flatMap((item) => item.kind === "agent" && item.status === "owned" ? [item.agentName] : [])[0],
+					workerId: attempt.allocations.flatMap((item) => (item.kind === "native" || item.kind === "agent") && item.status === "owned" ? [item.agentName] : [])[0],
 					termination: attempt.termination?.status,
 					worktree: attempt.allocations.flatMap((item) => item.kind === "worktree" && item.status === "owned" && item.worktree ? [item.worktree.path] : [])[0],
 					cleanup: attempt.cleanup.filter((step) => step.status !== "completed"),
@@ -386,16 +380,9 @@ function failedReviewText(state: RunState): string {
 	return parts.join("");
 }
 
-function hasTruncatedVerdict(state: ReturnType<typeof publicState>): boolean {
-	const attention = state.needsAttention;
-	return Boolean(attention && "failedReview" in attention && attention.failedReview?.verdictTruncated)
-		|| state.integration.generations.some((generation) => generation.failedReview?.verdictTruncated);
-}
-
-function inspectionNotices({ state, main, continuation }: RunResponse): string[] {
+function inspectionNotices({ state, main }: RunResponse): string[] {
 	const lines = [
 		`Isolated request ${state.request.id}: ${state.status}; accepted: ${state.accepted}; final: ${state.final.status}; Main: ${main?.status ?? "not checked"}.`,
-		...(continuation ? [`Reported continuation: ${JSON.stringify(continuation)}`] : []),
 	];
 	if (main) lines.push(main.status === "unavailable"
 		? `Main inspection unavailable: ${boundedPublicText(main.failure)}; expected: ${JSON.stringify(main.expected)}`
@@ -430,6 +417,7 @@ function inspectionNotices({ state, main, continuation }: RunResponse): string[]
 					? { worktree: allocation.worktree && { path: allocation.worktree.path, cwd: allocation.worktree.cwd, branch: allocation.worktree.branch, repoRoot: allocation.worktree.repoRoot } }
 					: allocation.kind === "workspace" ? { label: allocation.label, workspaceId: allocation.workspaceId, worktreeCwd: allocation.worktreeCwd, mainRoot: allocation.mainRoot, herdrRepoRoot: allocation.herdrRepoRoot, repoKey: allocation.repoKey, rootTabId: allocation.rootTabId, rootPaneId: allocation.rootPaneId }
 					: allocation.kind === "worker_tab" ? { label: allocation.label, workspaceId: allocation.workspaceId, workspaceRootTabId: allocation.workspaceRootTabId, workspaceRootPaneId: allocation.workspaceRootPaneId, tabId: allocation.tabId, paneId: allocation.paneId, leasePath: allocation.leasePath, worktreeCwd: allocation.worktreeCwd }
+					: allocation.kind === "native" ? { agentName: allocation.agentName, leasePath: allocation.leasePath, worktreeCwd: allocation.worktreeCwd }
 					: { agentName: allocation.agentName, workspaceId: allocation.workspaceId, tabId: allocation.tabId, paneId: allocation.paneId, leasePath: allocation.leasePath, worktreeCwd: allocation.worktreeCwd };
 				lines.push(`${label} ${allocation.kind} (${displayStatus}): ${JSON.stringify({ ...resource, possibleResources: allocation.possibleResources, failure: allocation.failure ? boundedPublicText(allocation.failure) : undefined })}`);
 			}
@@ -462,65 +450,20 @@ function toolResult(response: RunResponse, ctx: ExtensionContext, rowsByRequest:
 		? response.continuation.taskId
 		: undefined;
 	const workspaces = workspaceWidgetLines(response.state);
+	const summary = `Saved request ${response.state.request.id}: ${response.state.status}.`;
 	const text = ctx.hasUI === false && workspaces
-		? `${response.text}\n\nActive workspaces:\n${workspaces.join("\n")}`
-		: response.text;
+		? `${summary}\n\nActive workspaces:\n${workspaces.join("\n")}`
+		: summary;
 	return {
 		content: [{ type: "text" as const, text }],
 		details: {
 			state: publicState(response.state, PUBLIC_REVIEW_VERDICT_MAX_BYTES, preferredTaskId),
 			...(response.main ? { main: response.main } : {}),
-			...(response.continuation ? { continuation: response.continuation } : {}),
-		},
-	};
-}
-
-/** Bounded dry-run plan; a route missing from the coordinator report shows as unresolved. */
-export function formatExecutePlan({ request, root, main, routes }: ExecutePlan, hostChecked: boolean): { content: [{ type: "text"; text: string }]; details: unknown } {
-	const route = (role: string, modelClass: ModelClass) => {
-		const found = routes.find((candidate) => candidate.role === role && candidate.modelClass === modelClass);
-		return found ? { model: found.model, thinkingLevel: found.thinkingLevel } : undefined;
-	};
-	const label = (role: string, modelClass: ModelClass) => {
-		const resolved = route(role, modelClass);
-		return `${role} · ${modelClass} → ${resolved ? `${resolved.model} · thinking ${resolved.thinkingLevel}` : "route not reported"}`;
-	};
-	const changesets = request.tasks.some((task) => task.kind === "changeset");
-	const notChecked = [
-		...(changesets && !hostChecked ? ["Herdr host preflight (client and server versions, API schema, lsof, current workspace identity): it calls Herdr"] : []),
-		"request ID uniqueness and saved-state admission: they need the state lock",
-	];
-	const lines = [
-		`Dry run passed: isolated request ${request.id} in ${root} at Main ${main.head.slice(0, 12)} (${main.branch}). No state, worktree, Herdr tab, lease, or follow-up was created.`,
-		...request.tasks.map((task, index) => [
-			`${index + 1}. ${task.id} · ${task.kind} · ${label(task.role, task.modelClass)}`,
-			`   depends on: ${task.dependsOn.join(", ") || "none"} · context from: ${task.contextFrom.join(", ") || "none"}`,
-			...(task.kind === "changeset" ? [`   checks: ${task.checks.map(formatCheckCommand).join("; ")}`,
-				...(task.judgment ? [`   judgment: ${label(task.judgment.role, task.judgment.modelClass)}`] : [])] : []),
-		].join("\n")),
-		`Final checks: ${request.finalChecks.map(formatCheckCommand).join("; ") || "none"}`,
-		...(request.finalJudgment ? [`Final judgment: ${label(request.finalJudgment.role, request.finalJudgment.modelClass)}`] : []),
-		...notChecked.map((reason) => `Not checked: ${reason}.`),
-	];
-	return {
-		content: [{ type: "text", text: capEphemeralSubagentOutput(lines.join("\n")) }],
-		details: {
-			dryRun: true, mode: "isolated", id: request.id, root, main,
-			tasks: request.tasks.map((task) => ({ id: task.id, kind: task.kind, role: task.role, modelClass: task.modelClass,
-				...route(task.role, task.modelClass), dependsOn: task.dependsOn, contextFrom: task.contextFrom,
-				...(task.kind === "changeset" ? { checks: task.checks, ...(task.judgment ? { judgment: { ...task.judgment, ...route(task.judgment.role, task.judgment.modelClass) } } : {}) } : {}) })),
-			finalChecks: request.finalChecks,
-			...(request.finalJudgment ? { finalJudgment: { ...request.finalJudgment, ...route(request.finalJudgment.role, request.finalJudgment.modelClass) } } : {}),
-			notChecked,
 		},
 	};
 }
 
 export interface IsolatedSurface {
-	hasPendingResult(sessionId: string): boolean;
-	/** Dry run of execute: validates and resolves without durable state or Herdr calls. */
-	plan(request: ExecuteRequest, signal: AbortSignal | undefined, ctx: ExtensionContext): Promise<ReturnType<typeof formatExecutePlan>>;
-	execute(request: ExecuteRequest, signal: AbortSignal | undefined, ctx: ExtensionContext): Promise<ReturnType<typeof toolResult>>;
 	inventory(cwd: string, current?: () => boolean): Promise<IsolatedInventory>;
 	collectTabs(cwd: string, eligible: (workspaceId: string) => Promise<boolean>, current: () => boolean): Promise<string[]>;
 	recover(cwd: string): Promise<string>;
@@ -535,14 +478,13 @@ export interface IsolatedSurface {
 }
 
 export interface RegisterIsolatedOptions {
-	executor: EphemeralSubagentExecutor;
+	executor: EphemeralExecutorPool;
 	policy: ExecutionPolicySnapshot;
 	currentPolicy(): ExecutionPolicySnapshot;
 	/** Report new config issues, and throw when the config now blocks delegation, before each deferred Role launch. */
 	beforeRoleLaunch?(ctx: ExtensionContext): void;
 	componentsFactory?: CreateIsolatedComponents;
-	/** Notification after productive work releases its lease. */
-	onFinished?(ctx: ExtensionContext): void;
+
 }
 
 /** Register lifecycle surfaces; delegate_task remains the only start tool. */
@@ -552,9 +494,6 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 	let components: IsolatedExtensionComponents | undefined;
 	const workspaceRowsByRequest = new Map<string, string[]>();
 	let savedRevision = 0;
-	const stateListeners = new Set<(state: RunState) => void>();
-	const activeJobs = new Set<AbortController>();
-	const jobOwners = new Map<string, { canDeliver(): boolean; pendingResult(): boolean }>();
 	const discardDeliveries = new Map<string, () => boolean>();
 	let sessionEpoch = 0;
 	let sessionClosed = false;
@@ -583,11 +522,9 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 		currentPolicy: options.currentPolicy,
 		onStateSaved: (state) => {
 			savedRevision += 1;
-			for (const listener of stateListeners) listener(state);
 			const key = `${state.root}\0${state.request.id}`;
-			const owner = jobOwners.get(key);
 			const discardCurrent = discardDeliveries.get(key);
-			if (!sessionClosed && (owner === undefined || owner.canDeliver()) && (discardCurrent === undefined || discardCurrent())) {
+			if (!sessionClosed && (discardCurrent === undefined || discardCurrent())) {
 				updateWorkspaceWidgetSafely(latestContext(), state, workspaceRowsByRequest);
 			}
 		},
@@ -603,7 +540,6 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 	};
 
 	pi.on("session_start", (_event, ctx) => {
-		for (const controller of activeJobs) controller.abort();
 		sessionEpoch += 1;
 		sessionClosed = false;
 		latestCtx = ctx;
@@ -611,7 +547,6 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 		if (ctx.hasUI) ctx.ui.setWidget(WORKSPACE_WIDGET_KEY, undefined);
 	});
 	pi.on("session_shutdown", () => {
-		for (const controller of activeJobs) controller.abort();
 		sessionEpoch += 1;
 		sessionClosed = true;
 		workspaceRowsByRequest.clear();
@@ -626,140 +561,6 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 	const requireCurrent = (current: () => boolean) => {
 		if (!current() || sessionClosed) throw new Error("Session or branch changed; reopen /subagent.");
 	};
-	// FileRunStore emits the initial state only after fsync. A resumed run emits its
-	// recovery record after saving it; validation acknowledges its saved exact intent.
-	// Neither the tool call nor its abort signal
-	// owns productive work after that durable boundary.
-	const startInSession = async (
-		id: string,
-		root: string,
-		signal: AbortSignal | undefined,
-		ctx: ExtensionContext,
-		acknowledged: (state: RunState) => boolean,
-		start: (signal: AbortSignal) => Promise<RunResponse>,
-	): Promise<ReturnType<typeof toolResult>> => {
-		const epoch = sessionEpoch;
-		const sessionId = ctx.sessionManager?.getSessionId();
-		const key = `${root}\0${id}`;
-		if (jobOwners.has(key)) throw new Error(`Pi Subagent request ${id} is already active in this session runtime.`);
-		const deliverySuppression = () => sessionClosed ? "session closed"
-			: sessionEpoch !== epoch ? "session generation changed"
-			: ctx.sessionManager?.getSessionId() !== sessionId ? "launching session changed"
-			: latestCtx?.sessionManager?.getSessionId() !== sessionId ? "current session changed"
-			: undefined;
-		const canDeliver = () => deliverySuppression() === undefined;
-		const controller = new AbortController();
-		let durableAcknowledged = false;
-		activeJobs.add(controller);
-		const owner = { canDeliver, pendingResult: () => durableAcknowledged && !controller.signal.aborted && canDeliver() };
-		jobOwners.set(key, owner);
-		const notified = new Set<string>();
-		const attentionNotified = new Set<string>();
-		let candidateListener: ((state: RunState) => void) | undefined;
-		const finish = () => {
-			activeJobs.delete(controller);
-			if (candidateListener) stateListeners.delete(candidateListener);
-			if (jobOwners.get(key) === owner) jobOwners.delete(key);
-		};
-		const abortBeforeAck = () => controller.abort(signal?.reason);
-		if (signal?.aborted) abortBeforeAck();
-		else signal?.addEventListener("abort", abortBeforeAck, { once: true });
-		let latestState: RunState | undefined;
-		let accept!: (state: RunState) => void;
-		let reject!: (error: unknown) => void;
-		const durable = new Promise<RunState>((resolve, fail) => { accept = resolve; reject = fail; });
-		const removeTurnAbort = () => signal?.removeEventListener("abort", abortBeforeAck);
-		const listener = (state: RunState) => {
-			if (state.root !== root || state.request.id !== id) return;
-			latestState = state;
-			if (!acknowledged(state)) return;
-			durableAcknowledged = true;
-			for (const candidate of state.integration.candidates) notified.add(`${candidate.taskId}\0${candidate.attempt}\0${candidate.tip.head}`);
-			stateListeners.delete(listener);
-			removeTurnAbort();
-			accept(state);
-		};
-		stateListeners.add(listener);
-		const deliver = (kind: "candidate" | "attention" | "terminal", text: string, response?: RunResponse) => {
-			const suppression = deliverySuppression();
-			if (suppression) {
-				console.warn(`Pi Subagent ${id}: ${kind} delivery suppressed (${suppression}); durable request retained.`);
-				return;
-			}
-			const state = response?.state ?? latestState;
-			try {
-				const preview = state ? publicState(state, PUBLIC_EVIDENCE_MAX_BYTES, response?.continuation && "taskId" in response.continuation
-					? response.continuation.taskId : undefined) : undefined;
-				const details = preview ? {
-					state: preview,
-					...(response?.continuation ? { continuation: response.continuation } : {}),
-				} : { id };
-				pi.sendMessage({
-					customType: "pi-subagent-isolated-result",
-					content: preview && hasTruncatedVerdict(preview)
-						? `${text}\n\nReview verdicts here are previews; run subagent_status for the full verdict.`
-						: text,
-					display: true,
-					details,
-				}, { triggerTurn: true, deliverAs: "followUp" });
-			} catch {
-				console.error(`Pi Subagent ${id}: ${kind} delivery failed (sendMessage threw); use subagent_status to recover. No delivery replayed.`);
-				if (ctx.hasUI) ctx.ui.notify(`Pi Subagent ${id} result delivery failed; use subagent_status to recover.`, "error");
-			}
-		};
-		candidateListener = (state) => {
-			if (state.root !== root || state.request.id !== id) return;
-			latestState = state;
-			if (state.status !== "running") return;
-			for (const task of state.tasks) {
-				if (task.status !== "needs_attention") {
-					attentionNotified.delete(task.taskId);
-					continue;
-				}
-				if (attentionNotified.has(task.taskId)) continue;
-				attentionNotified.add(task.taskId);
-				deliver("attention", `Pi Subagent ${id}: ${task.taskId} needs attention. Inspect subagent_status for the saved worker evidence; do not replay an uncertain prompt.`);
-			}
-			for (const candidate of state.integration.candidates) {
-				const identity = `${candidate.taskId}\0${candidate.attempt}\0${candidate.tip.head}`;
-				if (candidate.decision || notified.has(identity)) continue;
-				notified.add(identity);
-				deliver("candidate", `Pi Subagent ${id}: ${candidate.taskId} ready to integrate. Inspect the exact candidate with subagent_status and stage it now; other workers may still be running.`);
-			}
-		};
-		stateListeners.add(candidateListener);
-		void Promise.resolve().then(() => start(controller.signal)).then(
-			(response) => {
-				finish();
-				stateListeners.delete(listener);
-				removeTurnAbort();
-				if (!durableAcknowledged) {
-					reject(new Error(`Pi Subagent ${id} finished without a durable acknowledgement.`));
-					return;
-				}
-				deliver("terminal", `${response.text}\n\nState: ${JSON.stringify(publicState(response.state, PUBLIC_EVIDENCE_MAX_BYTES))}`, response);
-				if (canDeliver()) options.onFinished?.(ctx);
-			},
-			(error: unknown) => {
-				finish();
-				stateListeners.delete(listener);
-				removeTurnAbort();
-				if (!durableAcknowledged) {
-					reject(error);
-					return;
-				}
-				deliver("terminal", `Pi Subagent ${id} stopped: ${boundedPublicText(error instanceof Error ? error.message : String(error))}. Use subagent_status to inspect the durable request before choosing an explicit recovery action.`);
-				if (canDeliver()) options.onFinished?.(ctx);
-			},
-		);
-		const state = await durable;
-		if (!canDeliver()) throw new Error(`Pi Subagent ${id} was saved, but its launching session changed before acknowledgement. Use subagent_status to inspect the durable request.`);
-		return toolResult({ text: `Pi Subagent ${id}: durable request accepted; productive work continues. Use subagent_status to inspect progress.`, state }, ctx, workspaceRowsByRequest);
-	};
-
-	// Status stays callable from codemode scripts and hands them the same bounded public projection
-	// the model reads; every mutating tool below is model-only because its guarded transitions need
-	// Main's visible reasoning.
 	pi.registerTool({
 		name: "subagent_status",
 		label: "Subagent status",
@@ -778,63 +579,6 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 		},
 	});
 	pi.registerTool({
-		name: "subagent_resume",
-		label: "Subagent resume",
-		description: "Resume one unfinished isolated request without resetting its recorded policy or correction count. For a retry that sends a same-worker correction, optional instruction (at most 32000 characters) is appended to that prompt as Main's instruction after the saved check or review failure; use it to name the exact fixes, including the review findings the worker must address. Other actions reject instruction.",
-		parameters: ResumeRequestParameters,
-		prepareArguments: parseResumeRequest,
-		exposure: "model-only",
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			latestCtx = ctx;
-			const root = await lookupRoot(ctx.cwd, signal);
-			return await startInSession(params.id, root, signal, ctx,
-				(state) => state.recovery?.kind === "resume" && state.recovery.action === params.action
-					&& (!("taskId" in params) || state.recovery.taskId === params.taskId),
-				(runSignal) => getComponents().runner.resume(params, root, runSignal));
-		},
-	});
-	pi.registerTool({
-		name: "subagent_stage",
-		label: "Subagent stage",
-		description: "Main stages/resolves an exact candidate, or rejects/revises one. Rejection of a staged candidate freezes the old generation; explicitly restage chosen candidates in a new generation. Never writes Main.",
-		parameters: StageRequestSchema,
-		prepareArguments: parseStageRequest,
-		exposure: "model-only",
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			latestCtx = ctx;
-			const root = await lookupRoot(ctx.cwd, signal);
-			return toolResult(await getComponents().runner.stage(params, root, signal), ctx, workspaceRowsByRequest);
-		},
-	});
-	pi.registerTool({
-		name: "subagent_integrate",
-		label: "Subagent integrate",
-		description: "Main advances staged dependents, refreshes after clean Main drift or evidence-less validation failure, validates in the background, corrects, promotes, reconciles interrupted validation/promotion, cleans up promoted resources, or explicitly releases rejected/superseded owned resources. Never replays an uncertain mutation.",
-		parameters: IntegrationActionParameters,
-		prepareArguments: parseIntegrationAction,
-		exposure: "model-only",
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			latestCtx = ctx;
-			const root = await lookupRoot(ctx.cwd, signal);
-			if (params.action === "validate") {
-				return await startInSession(params.id, root, signal, ctx,
-					(state) => {
-						const generation = state.integration.generations.at(-1);
-						return generation?.number === params.generation && generation.status === "validating"
-							&& sameIdentity(generation.combinedTip!, params.expectedTip);
-					},
-					(runSignal) => getComponents().runner.integrate(params, root, runSignal));
-			}
-			if (params.action === "advance") {
-				return await startInSession(params.id, root, signal, ctx,
-					(state) => state.status === "running" && state.waves.at(-1)?.status === "dispatching"
-						&& sameIdentity(state.waves.at(-1)!.base, params.expectedTip),
-					(runSignal) => getComponents().runner.integrate(params, root, runSignal));
-			}
-			return toolResult(await getComponents().runner.integrate(params, root, signal), ctx, workspaceRowsByRequest);
-		},
-	});
-	pi.registerTool({
 		name: "subagent_abort",
 		label: "Subagent abort",
 		description: "Abort an isolated request; reject and release retained candidates and integration checkouts first unless their checkouts and branches are proved absent. Terminate only exact owned workers. Repeat abort to reconcile cleanup of unchanged allocations; preserve dirty or committed work.",
@@ -848,8 +592,6 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 		},
 	});
 	return {
-		hasPendingResult: (sessionId) => latestCtx?.sessionManager?.getSessionId() === sessionId
-			&& [...jobOwners.values()].some((owner) => owner.pendingResult()),
 		async inventory(cwd, current) {
 			const root = await lookupRoot(cwd);
 			const revision = savedRevision;
@@ -891,22 +633,20 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 						...blockers.map((blocker) => `  Blocker: ${blocker}`),
 						...(state.final.failure ? [`  Final blocker: ${boundedPublicText(state.final.failure)}`] : []),
 						...(generation?.failure ? [`  Integration blocker: ${boundedPublicText(generation.failure)}`] : []),
-						...(state.status !== "completed" && readyCandidates.length ? [`  ${readyCandidates.length} retained candidate(s); Main selects exact candidates with subagent_stage after subagent_status.`] : []),
+						...(state.status !== "completed" && readyCandidates.length ? [`  ${readyCandidates.length} retained candidate(s); inspect the exact saved candidates with subagent_status.`] : []),
 						...(state.status === "completed" ? ["  Retained resources after completion; inspect subagent_status for guarded cleanup."] : []),
-						...(generation ? [`  Generation ${generation.number}: ${generation.status}; inspect subagent_status before any subagent_integrate action.`] : []),
-						...(!leaseBusy && response.continuation ? [`  Reported next action: subagent_resume ${JSON.stringify(response.continuation)}.`] : []),
+						...(generation ? [`  Generation ${generation.number}: ${generation.status}; inspect subagent_status for its saved identities.`] : []),
 					].join("\n");
 			}) : ["No unfinished or retained isolated requests."]),
 			...(invalidIds.length ? [`Unreadable state IDs (preserved; inspect with their compatible owner): ${invalidIds.map((id) => JSON.stringify(id)).join(", ")}.`] : []),
 			leaseBusy ? "Wait for the active productive run; use subagent_status to inspect its current state. No work was taken over."
-				: "Main: inspect subagent_status for exact identities and blockers before deciding stage, promote, resume, or guarded release. No worker prompt, merge, promotion, or cleanup was replayed.",
+				: "Main: inspect subagent_status for exact identities and blockers before reviewing retained work. No worker prompt, merge, promotion, or cleanup was replayed.",
 			];
 			return boundedReport(lines, "recovery report lines omitted; use subagent_status for exact request evidence.");
 		},
 		async discardPlan(cwd, request) {
 			return await getComponents().runner.discardPlan(cwd, request.id, request.directory, {
-				panes: () => listHerdrPanes(cwd), current: () => !sessionClosed,
-				blocked: async () => jobOwners.has(`${request.root}\0${request.id}`) ? "A local job is active for this request." : undefined,
+				panes: () => listHerdrPanes(cwd), current: () => !sessionClosed, blocked: async () => undefined,
 			});
 		},
 		async discard(cwd, plan, current) {
@@ -917,8 +657,7 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 			discardDeliveries.set(key, canDeliver);
 			try {
 				const removals = await getComponents().runner.discard(cwd, plan, {
-					panes: () => listHerdrPanes(cwd), current: canDeliver,
-					blocked: async () => jobOwners.has(key) ? "A local job is active for this request." : undefined,
+					panes: () => listHerdrPanes(cwd), current: canDeliver, blocked: async () => undefined,
 				});
 				const count = (outcome: string) => removals.filter((item) => item.outcome === outcome).length;
 				return { failed: count("failed"), skipped: count("skipped"), text: boundedReport([`Close and delete ${plan.requestId}:`,
@@ -959,21 +698,6 @@ export function registerIsolatedExtension(pi: ExtensionAPI, options: RegisterIso
 			requireCurrent(current);
 			return getComponents().runner.drainFollowups(root, requestId, taskId);
 		},
-		async plan(request, signal, ctx) {
-			latestCtx = ctx;
-			latestContext();
-			const root = await lookupRoot(ctx.cwd, signal);
-			if (jobOwners.has(`${root}\0${request.id}`)) throw new Error(`Pi Subagent request ${request.id} is already active in this session runtime.`);
-			return formatExecutePlan(await getComponents().runner.plan(request, ctx.cwd, signal), false);
-		},
-		async execute(request, signal, ctx) {
-			latestCtx = ctx;
-			latestContext();
-			const root = await lookupRoot(ctx.cwd, signal);
-			return await startInSession(request.id, root, signal, ctx,
-				(state) => state.status === "pending" && state.createdAt === state.updatedAt
-					&& state.tasks.every((task) => task.status === "pending" && task.attempts.length === 0),
-				(runSignal) => getComponents().runner.execute(request, ctx.cwd, runSignal));
-		},
+
 	};
 }

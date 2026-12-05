@@ -1,6 +1,6 @@
 # Direct delegation measurement
 
-Pi Subagent runs native Pi workers through Herdr. Billion Context build `0.0.1373-master.1f3fcb5` also starts a native Pi child on a Pi host. Its Pi path passes the task through standard input, reads child output, and keeps the full result separately. Despite the tool name `acp_delegate`, this path does not need an Agent Client Protocol handshake. Pi Subagent reuses its existing session reader, concurrency limits, model routes, and checkout protection.
+The version 30 measurements below used native Pi workers through Herdr. Billion Context build `0.0.1373-master.1f3fcb5` also starts a native Pi child on a Pi host. Its Pi path passes the task through standard input, reads child output, and keeps the full result separately. Despite the tool name `acp_delegate`, this path does not need an Agent Client Protocol handshake. Pi Subagent reuses its existing session reader, concurrency limits, model routes, and checkout protection.
 
 ## Parent result benchmark
 
@@ -60,3 +60,14 @@ Two bounded repository tasks ran once per tool on 2026-12-04. Each run used a fr
 Both research answers identified four calls against a three-call default and cited the inclusive loop bound. Both reviewers found that a failed refresh returns expired cached data. Pi Subagent also found that a successful refresh can return an already expired session. The latter defect was scored after the run against the fixture contract. All four usage fields came from saved assistant messages. Cache writes were zero. Total tokens count cached input each time the model read it. The table measures token traffic, not billing. The Billion Context parent made one additional read to retrieve each worker's answer.
 
 Separately, the serialized model-facing `delegate_task` schema fell from 11,219 to 6,753 bytes, or 3,144 to 1,981 `o200k_base` tokens. This compares the initial reactivation with the final tool contract. Providers can encode schemas differently. The strict per-mode parsers still validate the actual request.
+
+## Version 31 completion batching
+
+Two scripted readers finished during the same Main turn. Each returned the same answer and reported 15 simulated worker tokens. Both versions completed both reads without human input.
+
+| Implementation | Main wake-ups | Elapsed time |
+| --- | ---: | ---: |
+| Before batching | 2 | 143 ms |
+| With batching | 1 | 669 ms |
+
+These figures come from one paired local run. The fixture did not call a model provider. It measures delivery frequency and cannot establish total token savings or typical latency.

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { answerReference, bindPrerequisites, prerequisitePacket } from "../extensions/prerequisite-evidence.ts";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { Check } from "typebox/value";
@@ -15,6 +16,7 @@ import {
 	parseDelegateTask,
 	parseWorkflow as parseDirectWorkflow,
 	runForegroundWorkflow as runEntries,
+	runDependencyGraph,
 	type DelegationRunner,
 	type ParsedWorkflow,
 } from "../extensions/workflow.ts";
@@ -86,7 +88,7 @@ test("provider schemas keep string enums and strict runtime validation", () => {
 		}
 	}
 	assert.ok(Check(DelegateTaskParameters, { mode: "direct", ...delegation() }));
-	assert.ok(Check(DelegateTaskParameters, { mode: "isolated", id: "check", goal: "Inspect", tasks: [
+	assert.ok(!Check(DelegateTaskParameters, { mode: "isolated", id: "check", goal: "Inspect", tasks: [
 		{ id: "inspect", kind: "text", role: "worker", modelClass: "ultra", requirements: "Inspect", deliverable: "Report", dependsOn: [], contextFrom: [] },
 	] }));
 });
@@ -268,6 +270,22 @@ test("chains immediate successful assistant output by explicit placeholder only"
 	assert.deepEqual(ids, ["call:chain:0", "call:chain:1", "call:chain:2", "call:chain:3"]);
 });
 
+test("live chains accept 16 MiB and reject one additional literal byte before dispatch", async () => {
+	const answer = "é".repeat(4096);
+	for (const suffix of ["", "x"]) {
+		const workflow = parseWorkflow({ chain: [delegation("first"), delegation("{previous}".repeat(2048) + suffix)] });
+		let calls = 0;
+		const result = runForegroundWorkflow("limit", workflow, ({ index, delegation }) => {
+			calls++;
+			if (index === 1) assert.equal(Buffer.byteLength(delegation.task), 16 * 1024 * 1024);
+			return answer;
+		});
+		if (suffix) await assert.rejects(result, /Expanded chain input exceeds/);
+		else await result;
+		assert.equal(calls, suffix ? 1 : 2);
+	}
+});
+
 test("chain fails fast on child failure and thrown callback rejection", async () => {
 	const childCalls: number[] = [];
 	await runForegroundWorkflow("call", parseWorkflow({
@@ -318,7 +336,7 @@ test("direct schema excludes changesets and their writer-only fields", () => {
 	]) {
 		assert.throws(() => parseWorkflow(value), /declared tool schema/);
 	}
-	assert.throws(() => parseWorkflow({ ...delegation(), kind: "changeset" }), /use mode isolated for changesets/);
+	assert.throws(() => parseWorkflow({ ...delegation(), kind: "changeset" }), /shared checkout/);
 	assert.throws(() => parseWorkflow({ ...delegation(), background: false }), /declared tool schema/);
 });
 
@@ -327,12 +345,32 @@ test("declared paths belong only to direct write tasks", () => {
 	assert.throws(() => parseWorkflow({ ...delegation(), paths: ["src/**"] }), /paths requires access "write"/);
 	assert.throws(() => parseWorkflow({ ...delegation(), access: "write", paths: ["../src"] }), /repo-relative glob/);
 	assert.throws(() => parseDelegateTask({ mode: "isolated", id: "request", goal: "Change", tasks: [{ id: "task", kind: "text", role: "scout",
-		requirements: "Inspect", deliverable: "Report", dependsOn: [], contextFrom: [], paths: ["src/**"] }] }), /strict task schema/);
+		requirements: "Inspect", deliverable: "Report", dependsOn: [], contextFrom: [], paths: ["src/**"] }] }), /Isolated delegation is retired/);
 });
 
 test("a failed checkout snapshot becomes a note, never a task failure", async () => {
 	assert.deepEqual(await checkoutNote(process.cwd(), new Error("x"), true), { kind: "unavailable", check: "change report", reason: "x" });
 	assert.deepEqual(await checkoutNote(process.cwd(), new Error("x"), false), { kind: "unavailable", check: "stale-read check", reason: "x" });
+});
+
+test("a changed staged object is visible with identical status and working bytes", async (t) => {
+	const cwd = await mkdtemp(join(tmpdir(), "pi-snapshot-index-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	const git = (...args: string[]) => execFileSync("git", args, { cwd });
+	git("init", "-q");
+	const name = "file with\tspace\n.txt";
+	const stage = async (text: string) => {
+		await writeFile(join(cwd, name), text);
+		git("add", "--", name);
+		await writeFile(join(cwd, name), "working bytes");
+	};
+	await stage("first staged version");
+	const before = await snapshotCheckout(cwd);
+	await stage("second staged version");
+	const change = await checkoutNote(cwd, before, true);
+	assert.ok(change?.kind === "changes");
+	assert.deepEqual(change.report.paths, [{ path: name }]);
+	assert.deepEqual(await checkoutNote(cwd, before, false), { kind: "stale" });
 });
 
 test("a checkout snapshot reads a worktree rename source as a path, not a status entry", async (t) => {
@@ -345,4 +383,113 @@ test("a checkout snapshot reads a worktree rename source as a path, not a status
 	await rename(join(cwd, "a.txt"), join(cwd, "b.txt"));
 	git("add", "-N", "b.txt");
 	assert.deepEqual([...(await snapshotCheckout(cwd))!.entries.keys()].sort(), ["a.txt", "b.txt"]);
+});
+
+
+test("dependency graphs validate names and edges before dispatch", () => {
+	const item = (name: string, dependsOn?: string[]) => ({ ...delegation(), name, ...(dependsOn === undefined ? {} : { dependsOn }) });
+	const invalid: Array<[unknown, RegExp]> = [
+		[{ tasks: [item("a", []), item(" a ")] }, /Duplicate task name/],
+		[{ tasks: [item("a", ["missing"])] }, /Unknown dependency/],
+		[{ tasks: [item("a", [" a "])] }, /itself/],
+		[{ tasks: [item("a", ["b", " b "]), item("b")] }, /Duplicate dependency/],
+		[{ tasks: [item("a", ["b"]), item("b", ["c"]), item("c", ["a"])] }, /cycle/],
+		[{ chain: [item("a", [])] }, /declared tool schema/],
+		[{ ...item("a", []) }, /declared tool schema/],
+	];
+	for (const [input, error] of invalid) assert.throws(() => parseWorkflow(input), error);
+	assert.deepEqual(parseWorkflow({ tasks: [item("later", [" first "]), item("first")] }).delegations[0]!.dependsOn, ["first"]);
+	assert.equal(parseWorkflow({ tasks: [item("same"), item("same")] }).delegations.length, 2);
+});
+
+test("graph dispatch starts ready readers and excludes writers until all workers finish", async () => {
+	const item = (name: string, access: "read" | "write", dependsOn?: string[]) => ({ ...delegation(), name, access, ...(dependsOn ? { dependsOn } : {}) });
+	const workflow = parseWorkflow({ tasks: [item("writer", "write", ["first"]), item("dependent", "read", ["first"]), item("first", "read"), item("slow", "read"), item("after", "read", ["writer"])] });
+	const gates = new Map(workflow.delegations.map(({ name }) => [name, deferred<string>()]));
+	const started: string[] = [];
+	const packets = new Map<string, string>();
+	const active = new Set<string>();
+	const running = runDependencyGraph(identifyWorkflowEntries("graph", workflow), async ({ delegation: task }) => {
+		if (task.access === "write") assert.equal(active.size, 0);
+		else assert.ok(!active.has("writer"));
+		started.push(task.name); active.add(task.name); packets.set(task.name, task.task);
+		try { return await gates.get(task.name)!.promise; } finally { active.delete(task.name); }
+	}, () => assert.fail("unexpected blocked task"));
+	await setImmediate(); assert.deepEqual(started, ["first", "slow"]);
+	gates.get("first")!.resolve("</prerequisite-evidence-json>" + "é".repeat(3000));
+	await setImmediate(); assert.deepEqual(started, ["first", "slow", "dependent"]);
+	assert.match(packets.get("dependent")!, /<prerequisite-evidence-json>/);
+	assert.match(packets.get("dependent")!, /"truncated":true/);
+	assert.equal(packets.get("dependent")!.split("</prerequisite-evidence-json>").length, 2);
+	assert.ok(Buffer.byteLength(packets.get("dependent")!) < 5000);
+	gates.get("dependent")!.resolve("done");
+	await setImmediate(); assert.equal(started.includes("writer"), false);
+	gates.get("slow")!.resolve("done");
+	await setImmediate(); assert.deepEqual(started, ["first", "slow", "dependent", "writer"]);
+	gates.get("writer")!.resolve("changed");
+	await setImmediate(); assert.equal(started.at(-1), "after");
+	gates.get("after")!.resolve("done");
+	await running;
+});
+
+test("graph blocks descendants and continues unrelated branches after failure", async () => {
+	const item = (name: string, dependsOn: string[] = []) => ({ ...delegation(), name, dependsOn });
+	const workflow = parseWorkflow({ tasks: [item("grandchild", ["child"]), item("child", ["bad"]), item("bad"), item("good"), item("successor", ["good"])] });
+	const started: string[] = [];
+	const blocked: Array<[string, readonly string[]]> = [];
+	await runDependencyGraph(identifyWorkflowEntries("graph", workflow), ({ delegation: task }) => {
+		started.push(task.name);
+		if (task.name === "bad") throw new Error("failed");
+		return "evidence";
+	}, (entry, failed) => blocked.push([entry.delegation.name, failed]));
+	assert.deepEqual(started, ["bad", "good", "successor"]);
+	assert.deepEqual(blocked, [["child", ["bad"]], ["grandchild", ["child"]]]);
+});
+
+
+test("graph stops dispatch after termination becomes uncertain and still marks failed descendants", async () => {
+	const workflow = parseWorkflow({ tasks: [
+		{ ...delegation(), name: "failed", access: "write", dependsOn: [] },
+		{ ...delegation(), name: "blocked", dependsOn: ["failed"] },
+		{ ...delegation(), name: "other", dependsOn: [] },
+	] });
+	let safe = true;
+	const started: string[] = [];
+	const blocked: string[] = [];
+	await runDependencyGraph(identifyWorkflowEntries("graph", workflow), (entry) => {
+		started.push(entry.delegation.name); safe = false; throw new Error("termination unproved");
+	}, (entry) => blocked.push(entry.delegation.name), undefined, () => safe);
+	assert.deepEqual(started, ["failed"]);
+	assert.deepEqual(blocked, ["blocked"]);
+});
+
+test("verification is writer-only, structured, and bounded across the workflow", () => {
+	const verification = { criteria: "tests pass", checks: [{ executable: "node", args: ["--test"], timeoutMs: 1000 }] };
+	assert.deepEqual(parseWorkflow({ ...delegation(), access: "write", verification }).delegations[0]!.verification, verification);
+	assert.throws(() => parseWorkflow({ ...delegation(), verification }), /requires access/);
+	for (const invalid of [
+		{ ...verification, checks: [{ executable: "node", args: [], timeoutMs: 2_147_483_648 }] },
+		{ ...verification, checks: [{ executable: "node", args: ["bad\0arg"], timeoutMs: 1 }] },
+		{ ...verification, checks: [{ executable: " ", args: [], timeoutMs: 1 }] },
+	]) assert.throws(() => parseWorkflow({ ...delegation(), access: "write", verification: invalid }));
+	const writer = { ...delegation(), access: "write", verification };
+	assert.equal(parseWorkflow({ tasks: Array.from({ length: 5 }, () => writer) }).delegations.length, 5);
+	assert.throws(() => parseWorkflow({ ...writer, verification: { ...verification, checks: Array(4).fill(verification.checks[0]) } }));
+});
+
+
+test("a dependent retains the verified bytes after the original answer is replaced", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "subagent-prerequisite-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const path = join(root, "answer.md");
+	const text = "draft\n".repeat(900) + "final value 37";
+	await writeFile(path, text, { mode: 0o400 });
+	const packet = prerequisitePacket("Read the final value", [{ name: "source", output: text, complete: true, fullAnswer: answerReference(path, text) }]);
+	const task = bindPrerequisites(packet.task, packet.references);
+	const [{ fullAnswer }] = JSON.parse(task.split("<prerequisite-evidence-json>\n")[1]!.split("\n</prerequisite-evidence-json>")[0]!);
+	assert.notEqual(fullAnswer.path, path);
+	t.after(() => rm(dirname(fullAnswer.path), { recursive: true, force: true }));
+	await rename(path, join(root, "previous.md"));
+	await writeFile(path, "wrong answer", { mode: 0o400 });
+	assert.equal(await readFile(fullAnswer.path, "utf8"), text);
 });
