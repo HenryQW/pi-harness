@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-	closeRexBlock, createRexClient, detectMultiplexer, inspectRexBlock, resolveMultiplexer, rexNewWindow, rexSplit, rexWait,
+	closeRexBlock, createRexClient, detectMultiplexer, inspectRexBlock,
+	inspectRexSession, resolveMultiplexer, rexNewWindow, rexSplit, rexWait,
 	type RexExecResult,
 } from "../dist/index.js";
 
@@ -96,4 +97,18 @@ test("inspect and close parse Rex's replies", async () => {
 		: { code: 3, stdout: "", stderr: "Error: block target \"block:b\" not found" });
 	assert.deepEqual(await inspectRexBlock(client, "block:b", {}), { blockId: "block:b", sessionId: "session:s", windowId: "window:w", label: "shell" });
 	assert.equal(await closeRexBlock(client, { session: "session:s", block: "block:b" }, {}), false);
+});
+
+test("session inspect lists each window's blocks across its layers", async () => {
+	const { client } = recording(() => ok(JSON.stringify({
+		session_id: "session:s", label: "work", active_window_id: "window:w",
+		windows: [{ window_id: "window:w", label: "main", layers: [
+			{ kind: "tiled", blocks: [{ block_id: "block:a" }, { block_id: "block:b" }] },
+			{ kind: "floating", blocks: [{ block_id: "block:c" }] },
+		] }],
+	})));
+	assert.deepEqual(await inspectRexSession(client, "session:s", {}), {
+		sessionId: "session:s", label: "work", activeWindowId: "window:w",
+		windows: [{ windowId: "window:w", label: "main", blockIds: ["block:a", "block:b", "block:c"] }],
+	});
 });

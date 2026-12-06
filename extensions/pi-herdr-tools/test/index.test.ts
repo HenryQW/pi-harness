@@ -19,7 +19,7 @@ import {
 	type ContextStorePort,
 } from "../internal/btw.ts";
 import { fixturePayload } from "./fixtures.ts";
-import { shellProbe } from "./helper.ts";
+import { shellProbe, withRexBlock } from "./helper.ts";
 
 type Command = {
 	getArgumentCompletions?: Parameters<ExtensionAPI["registerCommand"]>[1]["getArgumentCompletions"];
@@ -1784,5 +1784,78 @@ test("child merge refuses to stack a second request on a pending one", async () 
 		await harness.commands.get("btw")?.handler("merge another prompt", ctx);
 		assert.deepEqual(store.mergeRequest, { requestId: "req-1" });
 		assert.match(notifications.at(-1)?.message ?? "", /already sent/);
+	});
+});
+
+
+/** Rex exec stub: the caller's block belongs to session:s; a split returns block:new. */
+async function rexExec(_command: string, args: string[]): Promise<ExecResult> {
+	if (args[0] === "block" && args[1] === "inspect") {
+		return { code: 0, stdout: JSON.stringify({ session_id: "session:s", block: { block_id: args[2], window_id: "window:w" } }), stderr: "" };
+	}
+	if (args[0] === "split") return { code: 0, stdout: JSON.stringify({ block_ids: ["block:new"] }), stderr: "" };
+	return { code: 0, stdout: "", stderr: "" };
+}
+
+test("parent command in a Rex pane starts Pi directly in a new split without leaking the question", async () => {
+	await withParentEnvironment(async () => {
+		await withRexBlock("block:parent", async () => {
+			const store = new FakeStore();
+			const harness = await createHarness(store, rexExec);
+			const ctx = createCommandContext();
+			await harness.commands.get("btw")?.handler("  secret question  ", ctx);
+			harness.cleanup();
+
+			const payload = store.created[0];
+			assert.equal(payload?.parentPaneId, "block:parent");
+			assert.deepEqual(store.removed, []);
+			assert.deepEqual(harness.execCalls.map(({ args }) => args.slice(0, 2)), [["block", "inspect"], ["split", "-b"]]);
+			const split = harness.execCalls[1]!.args;
+			assert.deepEqual(split.slice(0, split.indexOf("--") + 2), [
+				"split", "-b", "block:parent", "--split", "right", "-s", "session:s", "-c", ctx.cwd,
+				"--label", split[split.indexOf("--label") + 1]!, "--focus=true", "--json", "--", "pi",
+			]);
+			assert.deepEqual(split.slice(split.indexOf("--pi-herdr-btw-payload"), split.indexOf("--pi-herdr-btw-payload") + 2), [
+				"--pi-herdr-btw-payload", store.payloadPath,
+			]);
+			assert.equal(split.some((arg) => arg.includes("secret question")), false);
+		});
+	});
+});
+
+test("parent command in a Rex pane removes the payload when the split fails", async () => {
+	await withParentEnvironment(async () => {
+		await withRexBlock("block:parent", async () => {
+			const store = new FakeStore();
+			const harness = await createHarness(store, async (command, args) => args[0] === "split"
+				? { code: 1, stdout: "", stderr: "Error: anchor block not found" }
+				: await rexExec(command, args));
+			const ctx = createCommandContext();
+			await harness.commands.get("btw")?.handler("question", ctx);
+			harness.cleanup();
+			assert.deepEqual(store.removed, [store.payloadPath]);
+		});
+	});
+});
+
+test("child merge in a Rex pane refocuses the parent block and closes its own block", async () => {
+	await withChildEnvironment("/tmp/pi-herdr-btw-test/launch-123/payload.json", async () => {
+		await withRexBlock("block:child", async () => {
+			const store = new FakeStore();
+			const harness = await createHarness(store, rexExec);
+			harness.cleanup();
+			const { ctx, notifications } = createChildMergeContext();
+
+			await harness.commands.get("btw")?.handler("merge apply the findings", ctx);
+
+			assert.ok(store.mergeRequest);
+			const parent = store.created[0]?.parentPaneId ?? fixturePayload().parentPaneId;
+			assert.deepEqual(harness.execCalls.map(({ args }) => args), [
+				["block", "inspect", "block:child", "--json"],
+				["block", "focus", "-s", "session:s", parent],
+				["block", "close", "-s", "session:s", "block:child"],
+			]);
+			assert.deepEqual(notifications, []);
+		});
 	});
 });

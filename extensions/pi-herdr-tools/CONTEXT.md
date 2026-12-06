@@ -1,6 +1,6 @@
 # Pi Herdr Tools
 
-Pi Herdr Tools connects human-directed Pi conversations to Herdr tabs, panes, and worktrees. Conversation clones, side questions, and worktree handoffs are distinct from checked subagent delegation.
+Pi Herdr Tools connects human-directed Pi conversations to Herdr tabs, panes, and worktrees, and to Rex windows and blocks in Rex mode. Conversation clones, side questions, and worktree handoffs are distinct from checked subagent delegation.
 
 ## Language
 
@@ -111,3 +111,6 @@ _Avoid_: session summary, compaction summary
 
 **Dialog blocked status**:
 The Herdr indication that Pi waits for a user answer in an interactive dialog. It carries no dialog title or content.
+
+**Rex mode**:
+The mode chosen by `@henryqw/pi-rex` in a Rex pane. Side threads, tab clones, and titles use Rex blocks and windows; features that need Herdr worktree workspaces or socket identity stay Herdr only.

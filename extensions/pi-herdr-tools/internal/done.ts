@@ -6,6 +6,7 @@ import { verifyPaneTarget, requiredString } from "./worktree.ts";
 import { absolutePath } from "./repository.ts";
 import { CommandRemovalBlocked, CommandStoreBusy } from "./command-state.ts";
 import { runLockedGit } from "./locked-git.ts";
+import { currentPlace, herdrOnly } from "./mux.ts";
 
 type SnapshotPane = { tab_id?: unknown; cwd?: unknown };
 type TabEntry = { tab_id?: unknown; workspace_id?: unknown; label?: unknown };
@@ -45,6 +46,7 @@ export default function herdrDoneExtension(pi: ExtensionAPI,
 			const option = args.trim();
 			const force = option === "--force" || option === "-f";
 			if (option && !force) throw new Error("Usage: /done [--force|-f]");
+			if (currentPlace()?.kind === "rex") throw new Error(herdrOnly("/done"));
 			if (process.env.HERDR_ENV !== "1") {
 				throw new Error("/done requires the current Pi session inside Herdr (HERDR_ENV=1).");
 			}

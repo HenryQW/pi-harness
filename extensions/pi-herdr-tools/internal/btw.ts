@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerConfigReporting } from "@henryqw/pi-config-store";
 import { createHerdrClient, hasHerdrErrorCode, startPiAgent } from "@henryqw/pi-herdr";
+import { closeRexBlock, createRexClient, focusRexBlock, inspectRexBlock, rexSplit } from "@henryqw/pi-rex";
+import { currentPlace } from "./mux.ts";
 import { registerModelTask, registerTaskModelsConfigReporting, type ModelTask, type ResolvedTaskRoute } from "@henryqw/pi-task-models";
 import {
 	buildSessionContext,
@@ -287,7 +289,17 @@ async function configureChild(
 
 			// Hand focus back to the parent and close this side pane. The durable
 			// request survives teardown until the parent consumes it.
-			const ownPaneId = process.env.HERDR_PANE_ID;
+			const own = currentPlace();
+			if (own?.kind === "rex") {
+				const rex = createRexClient<HerdrOptions>(pi.exec.bind(pi));
+				const closed = await (async () => {
+					const { sessionId } = await inspectRexBlock(rex, own.block, { timeout: 5_000 });
+					await focusRexBlock(rex, { session: sessionId, block: payload.parentPaneId }, { timeout: 5_000 }).catch(() => undefined);
+					return await closeRexBlock(rex, { session: sessionId, block: own.block }, { timeout: 5_000 });
+				})().catch(() => false);
+				if (closed) return;
+			}
+			const ownPaneId = own?.kind === "rex" ? undefined : process.env.HERDR_PANE_ID;
 			if (ownPaneId) {
 				await herdr.run(["agent", "focus", payload.parentPaneId], { timeout: 5_000 }).catch(() => undefined);
 				const closed = await herdr
@@ -380,6 +392,7 @@ export async function registerBtwExtension(
 		return loaded;
 	};
 	const herdr = createHerdrClient<HerdrOptions>(pi.exec.bind(pi));
+	const rex = createRexClient<HerdrOptions>(pi.exec.bind(pi));
 
 	// --- Parent-side merge coordination ---------------------------------
 	let sessionCtx:
@@ -475,7 +488,7 @@ export async function registerBtwExtension(
 		// Pi has no argumentHint field for extension commands (only builtins and
 		// prompt templates); the TUI renders template hints as "hint — description",
 		// so we bake the same shape into the description.
-		description: "[question] — Open a Herdr side thread, or use ask, config, merge, help",
+		description: "[question] — Open a Herdr or Rex side thread, or use ask, config, merge, help",
 		handler: async (args, ctx) => {
 			sessionCtx = ctx;
 			notifyFn = (message, type) => ctx.ui.notify(message, type);
@@ -534,10 +547,12 @@ export async function registerBtwExtension(
 				ctx.ui.notify("/btw requires Pi's interactive mode", "error");
 				return;
 			}
-			if (process.env.HERDR_ENV !== "1" || !process.env.HERDR_PANE_ID) {
-				ctx.ui.notify("/btw must be run inside a Herdr-managed pane", "error");
+			const place = currentPlace();
+			if (!place) {
+				ctx.ui.notify("/btw must be run inside a Herdr-managed pane or a Rex pane", "error");
 				return;
 			}
+			const parentPaneId = place.kind === "herdr" ? place.paneId : place.block;
 			const sessionContext = buildSessionContext(
 				ctx.sessionManager.getEntries(),
 				ctx.sessionManager.getLeafId(),
@@ -598,7 +613,7 @@ export async function registerBtwExtension(
 					createPayload({
 						createdAt,
 						parentSessionId: sessionId,
-						parentPaneId: process.env.HERDR_PANE_ID,
+						parentPaneId,
 						metadata: {
 							generatedAt: createdAt,
 							cwd: ctx.cwd,
@@ -621,7 +636,7 @@ export async function registerBtwExtension(
 				const launchOptions: HerdrLaunchOptions = {
 					paneName: `btw-${sessionId.slice(0, 6)}-${Date.now().toString(36).slice(-4)}`,
 					cwd: ctx.cwd,
-					parentPaneId: process.env.HERDR_PANE_ID,
+					parentPaneId,
 					payloadPath,
 					model: `${launchRoute.model.provider}/${launchRoute.model.id}`,
 					thinkingLevel: launchRoute.thinkingLevel,
@@ -635,6 +650,40 @@ export async function registerBtwExtension(
 					initialMessage:
 						config.autoSubmit && draftQuestion.trim() ? LAUNCH_DRAFT_COMMAND : undefined,
 				};
+
+				if (place.kind === "rex") {
+					// Rex starts Pi directly in the new block, so no shell-readiness probe or agent start is needed.
+					let rexSession: string | undefined;
+					let blockId: string | undefined;
+					try {
+						rexSession = (await inspectRexBlock(rex, place.block, { timeout: 10_000 })).sessionId;
+						blockId = (await rexSplit(rex, {
+							session: rexSession,
+							anchor: place.block,
+							split: launchOptions.split === "down" ? "below" : "right",
+							cwd: launchOptions.cwd,
+							label: launchOptions.paneName,
+							focus: true,
+							command: ["pi", ...buildAgentStartArgs(launchOptions)],
+						}, { timeout: 10_000 })).blockId;
+					} catch (error) {
+						await store.remove(payloadPath);
+						const message = error instanceof Error ? error.message : String(error);
+						ctx.ui.notify(`/btw failed: ${message.slice(0, 500)}`, "error");
+						return;
+					}
+					if (launchGeneration !== sessionGeneration) {
+						const closed = await closeRexBlock(rex, { session: rexSession, block: blockId }, { timeout: 5_000 }).then(() => true, () => false);
+						if (closed) await store.remove(payloadPath);
+						else {
+							ensurePolling();
+							ctx.ui.notify("/btw cancellation could not close the side pane; context cleanup is deferred.", "warning");
+						}
+						return;
+					}
+					ensurePolling();
+					return;
+				}
 
 				// Step 1: create the side pane with the parent's cwd.
 				const splitResult = await herdr.exec(buildPaneSplitArgs(launchOptions), {

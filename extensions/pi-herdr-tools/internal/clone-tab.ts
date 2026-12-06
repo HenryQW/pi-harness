@@ -27,13 +27,16 @@ import {
 } from "./worktree.ts";
 
 import { selectWorktreeSource, verifyCheckout } from "./repository.ts";
+import { createRexClient, inspectRexBlock, rexNewWindow } from "@henryqw/pi-rex";
+import { currentPlace, herdrOnly } from "./mux.ts";
 
-type SourceContext = HerdrWorkspace & {
+type SourceSession = {
 	sessionFile: string;
 	leafId: string;
 	/** False while Pi has not flushed the session yet (no conversation message on disk). */
 	persisted: boolean;
 };
+type SourceContext = HerdrWorkspace & SourceSession;
 
 async function resolveSource(
 	commandName: string,
@@ -44,6 +47,10 @@ async function resolveSource(
 		throw new Error(`/${commandName} requires the current Pi session inside Herdr (HERDR_ENV=1).`);
 	}
 	const requestedPaneId = requiredString(process.env.HERDR_PANE_ID, "HERDR_PANE_ID");
+	return { ...await resolveSession(ctx), ...await resolveWorkspace(herdr, ctx.cwd, requestedPaneId) };
+}
+
+async function resolveSession(ctx: ExtensionCommandContext): Promise<SourceSession> {
 	const currentSessionFile = requiredString(
 		ctx.sessionManager.getSessionFile(),
 		"Persisted Pi session file",
@@ -61,14 +68,14 @@ async function resolveSource(
 		persisted = false;
 	}
 
-	return { sessionFile, leafId, persisted, ...await resolveWorkspace(herdr, ctx.cwd, requestedPaneId) };
+	return { sessionFile, leafId, persisted };
 }
 
 // Mirror of SessionManager.createBranchedSession for sessions Pi has not
 // flushed to disk yet: serialize the live active path under a fresh header.
 async function writeCloneFromLiveState(
 	ctx: ExtensionCommandContext,
-	source: SourceContext,
+	source: SourceSession,
 	cwd: string,
 ): Promise<string> {
 	const sessionId = randomUUID();
@@ -93,7 +100,7 @@ async function writeCloneFromLiveState(
 
 async function createBranchedClone(
 	ctx: ExtensionCommandContext,
-	source: SourceContext,
+	source: SourceSession,
 	cwd: string,
 ): Promise<string> {
 	if (!source.persisted) return await writeCloneFromLiveState(ctx, source, cwd);
@@ -125,10 +132,25 @@ const cloneAgentName = () => `clone-${randomUUID().replaceAll("-", "").slice(0, 
 
 export default function herdrCloneExtension(pi: ExtensionAPI): void {
 	const herdr = createHerdrClient<{ cwd: string }>(pi.exec.bind(pi));
+	const rex = createRexClient<{ cwd: string }>(pi.exec.bind(pi));
 
 	pi.registerCommand("clone-tab", {
-		description: "Clone the current conversation path into a new Herdr tab",
+		description: "Clone the current conversation path into a new Herdr tab or Rex window",
 		handler: async (_args, ctx) => {
+			const place = currentPlace();
+			if (place?.kind === "rex") {
+				const cloneFile = await createBranchedClone(ctx, await resolveSession(ctx), ctx.cwd);
+				let window: { windowId: string; blockId: string };
+				try {
+					const { sessionId } = await inspectRexBlock(rex, place.block, { cwd: ctx.cwd });
+					// Rex starts Pi directly in the new window, so no shell-readiness probe is needed.
+					window = await rexNewWindow(rex, { session: sessionId, cwd: ctx.cwd, focus: true, command: ["pi", "--session", cloneFile] }, { cwd: ctx.cwd });
+				} catch (error) {
+					return await discardCloneOrAggregate(cloneFile, error instanceof Error ? error : new Error(String(error)));
+				}
+				ctx.ui.notify(`Cloned current conversation into Rex window ${window.windowId} (block ${window.blockId}).`, "info");
+				return;
+			}
 			const source = await resolveSource("clone-tab", herdr, ctx);
 			const mutate = async (): Promise<{ createdTab: HerdrExecResult; cloneFile: string }> => {
 				const cloneFile = await createBranchedClone(ctx, source, ctx.cwd);
@@ -178,6 +200,7 @@ export default function herdrCloneExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("clone-worktree", {
 		description: "Clone into a new Herdr worktree: /clone-worktree [project path]",
 		handler: async (args, ctx) => {
+			if (currentPlace()?.kind === "rex") throw new Error(herdrOnly("/clone-worktree"));
 			const source = await resolveSource("clone-worktree", herdr, ctx);
 			const project = args.trim() || undefined;
 			const repository = await selectWorktreeSource(pi, herdr, ctx.cwd, source, project, "clone");

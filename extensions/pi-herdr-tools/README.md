@@ -9,7 +9,7 @@ pi install npm:@henryqw/pi-task-models
 pi install npm:@henryqw/pi-herdr-tools
 ```
 
-This package requires Pi 1.8.0 or later in the 1.x series. In a Herdr-managed Pi pane, use Herdr 0.9.3 or later. Outside Herdr, rename still sets the Pi session title.
+This package requires Pi 1.8.0 or later in the 1.x series. In a Herdr-managed Pi pane, use Herdr 0.9.3 or later. In a Rex pane, use Rex 1.0 or later; see [Rex mode](#rex-mode). Outside both, rename still sets the Pi session title.
 
 Configure `fast` in `/task-models`.
 
@@ -18,6 +18,7 @@ Configure `fast` in `/task-models`.
 | Package | Relationship | Purpose |
 | --- | --- | --- |
 | [`@henryqw/pi-herdr`](https://pi.henry.wang/packages/pi-herdr) | Required | Herdr CLI access. |
+| [`@henryqw/pi-rex`](https://pi.henry.wang/packages/pi-rex) | Required | Rex CLI access and the choice between Herdr mode and Rex mode. |
 | [`@henryqw/pi-memory`](https://pi.henry.wang/extensions/pi-memory) | Improves | Keeps Main-only memory and dream advice out of side threads. |
 | [`@henryqw/pi-task-models`](https://pi.henry.wang/extensions/pi-task-models) | Required | Model profiles for titles, idle recaps, and side threads. |
 
@@ -265,6 +266,18 @@ Idle recaps require an interactive UI. Pi does not start the timer when the edit
 Status requires Herdr's installed Pi integration, `~/.pi/agent/extensions/herdr-agent-state.ts`. Select, confirm, input, editor, and custom dialogs from any package count; RPC, JSON, and print modes do not. No dialog title or content goes to Herdr.
 
 Status clears on answer, cancellation, failure, `/reload`, session switch, or exit. Reload can hide dialogs; late events cannot restore status. Nested dialogs count as one block. Other status owners, including `@henryqw/pi-ask-question`, remain independent. On Pi 1.5.1 and later, command selection overlays also report blocked status to terminals that support it.
+
+### Rex mode
+
+In a [Rex](https://www.superlogical.com/rex) pane, the package runs in Rex mode. `@henryqw/pi-rex` chooses the mode from the pane variables and its `multiplexer` setting; in `auto`, the innermost multiplexer wins.
+
+| Feature | Rex mode |
+| --- | --- |
+| `/btw` and `/btw merge` | Opens the side thread in a split beside this block. Merge focuses the parent block and closes the side block. |
+| `/clone-tab` | Opens the clone in a new window of the same Rex session. |
+| Titles | Labels the block, and the window when the block is alone in it. The session label and the Git branch stay unchanged. |
+| Idle recaps, dialog status | Same as Herdr mode; they need no multiplexer. |
+| `/clone-worktree`, `herdr_handoff`, `/done`, `/main-tab`, background commands | Herdr only. They need Herdr worktree workspaces, main-tab tokens, or Herdr socket identity, which Rex does not have. |
 
 ## Flow
 

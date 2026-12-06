@@ -10,6 +10,7 @@ import {
 	tabHarness as harness,
 	withEnvironment,
 	withPane,
+	withRexBlock,
 } from "./helper.ts";
 
 test("/clone-tab retries a briefly busy root pane, copies only the active path, and launches exact Herdr argv", async () => {
@@ -275,6 +276,50 @@ test("/clone-tab clones an un-persisted session from live state", async () => {
 				true,
 			);
 			assert.notEqual(cloneFileArg, running.getSessionFile());
+		});
+	} finally {
+		await rm(data.root, { recursive: true, force: true });
+	}
+});
+
+test("/clone-tab in a Rex pane starts Pi on the clone in a new Rex window of the same session", async () => {
+	const data = await fixture();
+	try {
+		await withRexBlock("block:here", async () => {
+			let cloneFile: string | undefined;
+			const app = harness(data.manager, data.cwd, (args) => {
+				if (args[0] === "block" && args[1] === "inspect") return success({ session_id: "session:s", block: { block_id: "block:here", window_id: "window:w" } });
+				if (args[0] === "run") {
+					cloneFile = args.at(-1);
+					return success({ window_id: "window:new", block_ids: ["block:new"] });
+				}
+				throw new Error(`unexpected ${args.join(" ")}`);
+			});
+			await app.command("", app.ctx);
+
+			const run = app.calls.find((call) => call.args[0] === "run")!.args;
+			assert.deepEqual(run.slice(0, run.indexOf("--")), ["run", "-s", "session:s", "-c", data.cwd, "--focus=true", "--json"]);
+			assert.deepEqual(run.slice(run.indexOf("--") + 1, -1), ["pi", "--session"]);
+			assert.ok(cloneFile && cloneFile !== data.sessionFile);
+			assert.equal(SessionManager.open(cloneFile).getHeader()?.parentSession, data.sessionFile);
+			assert.match(app.notifications.at(-1)?.message ?? "", /Rex window window:new/);
+		});
+	} finally {
+		await rm(data.root, { recursive: true, force: true });
+	}
+});
+
+test("/clone-tab in a Rex pane removes the clone when Rex cannot open the window", async () => {
+	const data = await fixture();
+	try {
+		await withRexBlock("block:here", async () => {
+			const app = harness(data.manager, data.cwd, (args) => {
+				if (args[0] === "block") return success({ session_id: "session:s", block: { block_id: "block:here", window_id: "window:w" } });
+				return { code: 1, stdout: "", stderr: "Error: cannot connect", killed: false };
+			});
+			const before = await readdir(data.sessionDir);
+			await assert.rejects(app.command("", app.ctx), /rex run failed: cannot connect/);
+			assert.deepEqual(await readdir(data.sessionDir), before);
 		});
 	} finally {
 		await rm(data.root, { recursive: true, force: true });

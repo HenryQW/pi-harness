@@ -6,6 +6,7 @@ import test from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { withWorktreeLock } from "@henryqw/pi-herdr";
 import herdrRenameExtension from "../internal/rename.ts";
+import { withRexBlock } from "./helper.ts";
 
 type Handler = (event: any, ctx: ExtensionContext) => unknown;
 type Command = (args: string, ctx: ExtensionContext) => Promise<void>;
@@ -970,3 +971,30 @@ test("later Herdr failure preserves the Pi name and pane rename", async () => {
 		assert.equal(app.widgets.at(-1), undefined);
 	});
 });
+
+for (const [blocks, windowRenamed] of [[["block:here"], true], [["block:here", "block:other"], false]] as const) {
+	test(`Rex mode labels the block${windowRenamed ? " and its single-block window" : " but not a shared window"}, never the session`, async () => {
+		await withAgentDir(async () => {
+			await withRexBlock("block:here", async () => {
+				const app = harness({
+					branch: [{ type: "message", message: { role: "user", content: "rename this conversation" } }],
+					exec: async (args) => {
+						if (args[0] === "block" && args[1] === "inspect") return success(JSON.stringify({ session_id: "session:s", block: { block_id: "block:here", window_id: "window:w" } }));
+						if (args[0] === "session" && args[1] === "inspect") {
+							return success(JSON.stringify({ session_id: "session:s", label: "onboarding", windows: [{ window_id: "window:w", label: "1", layers: [{ blocks: blocks.map((block_id) => ({ block_id })) }] }] }));
+						}
+						return success();
+					},
+				});
+				await app.commands.get("rename")?.("", app.ctx);
+
+				assert.deepEqual(app.execCalls.filter((args) => args[1] === "rename"), [
+					["block", "rename", "-s", "session:s", "block:here", "Generated title"],
+					...(windowRenamed ? [["window", "rename", "-s", "session:s", "window:w", "Generated title"]] : []),
+				]);
+				await app.commands.get("main-tab")!("", app.ctx);
+				assert.match(app.notifications.at(-1) ?? "", /Rex mode does not support it/);
+			});
+		});
+	});
+}

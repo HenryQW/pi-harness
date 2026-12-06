@@ -7,6 +7,9 @@ import { createHerdrClient, withWorktreeLock } from "@henryqw/pi-herdr";
 import { executeTaskRoutes, registerModelTask, registerTaskModelsConfigReporting, type ModelTask, type ResolvedTaskRoute } from "@henryqw/pi-task-models";
 import { configuredTaskRoutes } from "./task-models.ts";
 import { withMainTab } from "./main-tab.ts";
+import { createRexClient, inspectRexBlock, inspectRexSession, renameRexBlock, renameRexWindow } from "@henryqw/pi-rex";
+import { currentPlace, herdrOnly } from "./mux.ts";
+
 
 const WIDGET_KEY = "pi-herdr-rename";
 const WIDGET_RESULT_MS = 2_000;
@@ -203,6 +206,7 @@ export default function herdrRenameExtension(pi: ExtensionAPI): void {
 	registerModelTask(pi, RENAME_TASK);
 	const reportTaskModels = registerTaskModelsConfigReporting(pi);
 	const herdr = createHerdrClient<{ signal: AbortSignal }>(pi.exec.bind(pi));
+	const rex = createRexClient<{ signal: AbortSignal }>(pi.exec.bind(pi));
 	let latestUserText: string | undefined;
 	let automaticStarted = false;
 	let automaticPending = false;
@@ -223,9 +227,25 @@ export default function herdrRenameExtension(pi: ExtensionAPI): void {
 		controller: AbortController,
 		ctx: ExtensionContext,
 	): Promise<void> => {
-		const paneId = process.env.HERDR_PANE_ID;
-		if (process.env.HERDR_ENV !== "1" || !paneId) return;
+		const place = currentPlace();
+		if (!place) return;
 		if (!manual && process.env.PI_SUBAGENT_PROCESS_LEASE !== undefined) return;
+		if (place.kind === "rex") {
+			// Rex mode labels the block, and the window when the block is alone in it. The session label and
+			// the Git branch stay unchanged: Rex has no main-tab selection to prove the session belongs to this task.
+			const options = { signal: controller.signal };
+			if (!isCurrent(request, controller)) return;
+			const { sessionId, windowId } = await inspectRexBlock(rex, place.block, options);
+			if (!isCurrent(request, controller)) return;
+			await renameRexBlock(rex, { session: sessionId, block: place.block, label: displayTitle }, options);
+			if (!isCurrent(request, controller)) return;
+			const window = (await inspectRexSession(rex, sessionId, options)).windows.find((entry) => entry.windowId === windowId);
+			if (window?.blockIds.length === 1 && window.label !== displayTitle && isCurrent(request, controller)) {
+				await renameRexWindow(rex, { session: sessionId, window: windowId, label: displayTitle }, options);
+			}
+			return;
+		}
+		const paneId = place.paneId;
 
 		if (!isCurrent(request, controller)) return;
 		await herdr.run(["pane", "rename", paneId, displayTitle], { signal: controller.signal });
@@ -382,7 +402,7 @@ export default function herdrRenameExtension(pi: ExtensionAPI): void {
 		handler: async (_args, ctx) => {
 			const paneId = process.env.HERDR_PANE_ID;
 			if (process.env.HERDR_ENV !== "1" || !paneId) {
-				ctx.ui.notify("/main-tab requires a Herdr pane.", "warning");
+				ctx.ui.notify(currentPlace()?.kind === "rex" ? herdrOnly("/main-tab") : "/main-tab requires a Herdr pane.", "warning");
 				return;
 			}
 			clearWidget(ctx);

@@ -10,6 +10,7 @@ import { showCommandOutput, showCommandText } from "./command-output.ts";
 import { selectCommandOutput } from "./command-select.ts";
 import { checkoutAdmission, checkoutKey, HerdrRequestError, requestHerdr, withWorktreeLock, type CheckoutAdmission } from "@henryqw/pi-herdr";
 import { cancelJob, inventoryJobs, jobId, listJobs, outputTail, privateDirectory, pruneExpired, pruneJob, readJob, readPrivate, readPublishedSpec, recordNonDispatch, recoveryDiagnostic, releaseJob, terminal, userReleased, validateSpec, withCommandRemovalGuard, withCommandStoreLock, writePrivate, type Job, type JobSpec } from "./command-state.ts";
+import { currentPlace, herdrOnly } from "./mux.ts";
 
 const runner = fileURLToPath(new URL("../dist/command-runner.js", import.meta.url));
 const completionType = "background-command-completion";
@@ -67,6 +68,7 @@ export class CommandManager {
 	}
 	async launch(input: { command: string; access: "read" | "write"; callId: string; callEntryId: string; sessionId: string; sessionFile: string | null; cwd: string; checkout: string }, policy: CommandPolicy, signal?: AbortSignal): Promise<Job> {
 		assertMainLaunch();
+		if (currentPlace()?.kind === "rex") throw new Error(herdrOnly("Background commands"));
 		const workspaceId = process.env.HERDR_WORKSPACE_ID;
 		const socketPath = process.env.HERDR_SOCKET_PATH;
 		if (process.env.HERDR_ENV !== "1" || !workspaceId || !socketPath?.startsWith("/")) throw new Error("Background commands require a local Herdr pane and HERDR_SOCKET_PATH.");

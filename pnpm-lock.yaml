@@ -141,6 +141,9 @@ importers:
       '@henryqw/pi-herdr':
         specifier: ^0.7.0
         version: link:../../packages/pi-herdr
+      '@henryqw/pi-rex':
+        specifier: ^0.1.0
+        version: link:../../packages/pi-rex
       '@henryqw/pi-task-models':
         specifier: ^11.0.1
         version: link:../pi-task-models

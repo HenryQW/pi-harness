@@ -157,6 +157,8 @@ export async function inspectRexBlock<O>(client: Pick<RexClient<O>, "json">, blo
 export interface RexWindowInfo {
 	windowId: string;
 	label: string;
+	/** Every block in the window, floating layers included. */
+	blockIds: string[];
 }
 
 export interface RexSessionInfo {
@@ -175,7 +177,11 @@ export async function inspectRexSession<O>(client: Pick<RexClient<O>, "json">, s
 		activeWindowId: typeof value.active_window_id === "string" ? value.active_window_id : undefined,
 		windows: windows.map((entry: unknown) => {
 			const window = entry as Record<string, unknown>;
-			return { windowId: str(window?.window_id, "window_id"), label: typeof window?.label === "string" ? window.label : "" };
+			const layers = Array.isArray(window?.layers) ? window.layers as Array<Record<string, unknown>> : [];
+			const blockIds = layers.flatMap((layer) => Array.isArray(layer?.blocks) ? layer.blocks : [])
+				.map((block: unknown) => (block as Record<string, unknown>)?.block_id)
+				.filter((id): id is string => typeof id === "string" && id.length > 0);
+			return { windowId: str(window?.window_id, "window_id"), label: typeof window?.label === "string" ? window.label : "", blockIds };
 		}),
 	};
 }

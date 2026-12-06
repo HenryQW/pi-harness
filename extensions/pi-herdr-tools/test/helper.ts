@@ -168,3 +168,19 @@ export async function withEnvironment(
 export async function withPane(value: string | undefined, run: () => Promise<void>): Promise<void> {
 	await withEnvironment("1", value, run);
 }
+
+/** Run as a Rex pane: no Herdr pane variables, `REX_BLOCK` set. */
+export async function withRexBlock(block: string, run: () => Promise<void>): Promise<void> {
+	const previous = { herdr: process.env.HERDR_ENV, pane: process.env.HERDR_PANE_ID, rex: process.env.REX_BLOCK };
+	delete process.env.HERDR_ENV;
+	delete process.env.HERDR_PANE_ID;
+	process.env.REX_BLOCK = block;
+	try {
+		await run();
+	} finally {
+		for (const [key, value] of [["HERDR_ENV", previous.herdr], ["HERDR_PANE_ID", previous.pane], ["REX_BLOCK", previous.rex]] as const) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+}
