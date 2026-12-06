@@ -58,7 +58,7 @@ test("installed standalone runner drains substantial output and trailing bytes b
 		await mkdir(installed, { recursive: true });
 		await cp(new URL("../package.json", import.meta.url), join(installed, "package.json"));
 		await cp(new URL("../dist", import.meta.url), join(installed, "dist"), { recursive: true });
-		await symlink(await realpath(new URL("../node_modules/@henryqw/pi-mux", import.meta.url)), join(f.root, "node_modules", "@henryqw", "pi-herdr"), "dir");
+		await symlink(await realpath(new URL("../node_modules/@henryqw/pi-mux", import.meta.url)), join(f.root, "node_modules", "@henryqw", "pi-mux"), "dir");
 		assert.equal(await start(f.dir, f.spec, join(installed, "dist", "command-runner.js")).done, 0);
 		const job = await readJob(f.dir);
 		assert.equal(job.state, expected); assert.equal(job.result?.exitCode, code);

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isProcessLeaseIdentity } from "../dist/process-lease.js";
+import { isProcessLeaseIdentity, type ProcessLeaseIdentity } from "../dist/process-lease.js";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import * as herdr from "@henryqw/pi-mux";
 export { registerCheckoutAdmission } from "@henryqw/pi-mux";
@@ -11,7 +11,7 @@ const JOURNAL = "subagent-direct-admission";
 const checkoutToolCanWrite = herdr.checkoutToolCanWrite ?? ((name: string, input: unknown, direct: (input: unknown) => boolean) =>
 	name === "delegate_task" ? direct(input) : !["read", "grep", "find", "ffgrep", "fffind", "ls", "codegraph_explore", "subagent_status", "codemode"].includes(name));
 type Record = { version: 1; sessionId: string; taskId: string; token: string; checkouts: string[]; state: "held" | "released";
-	proof?: "not-dispatched" | "unproved" | "stopped"; resources?: unknown[]; release?: "proved" | "user-unproved";
+	proof?: "not-dispatched" | "unproved" | "stopped"; resources?: unknown[]; release?: "proved" | "user-unproved" | "agent-scanned";
 	waiver?: { identity: string; evidence: string } };
 const owner = (record: Record) => JSON.stringify([JOURNAL, record.sessionId, record.taskId, record.token]);
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && !value.includes("\0");
@@ -23,9 +23,9 @@ const parse = (value: unknown): Record => {
 		|| new Set(record.checkouts).size !== record.checkouts.length
 		|| (record.resources !== undefined && !Array.isArray(record.resources))
 		|| (record.proof !== undefined && (!["not-dispatched", "unproved", "stopped"].includes(record.proof) || !Array.isArray(record.resources)))
-		|| (record.state === "released" ? !["proved", "user-unproved"].includes(record.release ?? "") : record.release !== undefined)
+		|| (record.state === "released" ? !["proved", "user-unproved", "agent-scanned"].includes(record.release ?? "") : record.release !== undefined)
 		|| (record.release === "proved" && !["not-dispatched", "stopped"].includes(record.proof ?? ""))
-		|| (record.release === "user-unproved" ? !text(record.waiver?.identity) || !text(record.waiver?.evidence) : record.waiver !== undefined)) throw new Error("Malformed direct admission journal entry.");
+		|| (record.release === "user-unproved" || record.release === "agent-scanned" ? !text(record.waiver?.identity) || !text(record.waiver?.evidence) : record.waiver !== undefined)) throw new Error("Malformed direct admission journal entry.");
 	return record;
 };
 const sameSet = (a: Record, b: Record) => a.checkouts.length === b.checkouts.length && a.checkouts.every((path, index) => path === b.checkouts[index]);
@@ -39,11 +39,13 @@ const hasProof = (record: Record, entries: readonly SessionEntry[]) => {
 	if (!resources) return false;
 	if (record.proof === "not-dispatched") return !resources.length && !resourceEntries(record, entries).length;
 	if (record.proof !== "stopped" || !resources.length) return false;
-	if (resources.every((resource) => resource?.kind === "native-intent")) {
+	if (resources.every((resource) => resource?.kind === "native-intent" || resource?.kind === "native-process")) {
 		const keys = new Set<string>();
 		const saved = resourceEntries(record, entries);
-		if (saved.length !== resources.length) return false;
-		return resources.every((resource) => {
+		// A native-process resource only adds the PID of a saved native intent.
+		const intents = resources.filter((resource) => resource.kind === "native-intent");
+		if (saved.length !== intents.length || !resources.every((resource) => resource.kind === "native-intent" || nativeProcess(resource, intents))) return false;
+		return intents.every((resource) => {
 			if (!["entryId", "sessionFile", "leasePath", "turn", "cwd", "role"].every((key) => text(resource[key]))
 				|| !isProcessLeaseIdentity(resource.leaseIdentity)
 				|| !["sessionFile", "leasePath", "cwd"].every((key) => isAbsolute(resource[key]) && normalize(resource[key]) === resource[key])
@@ -90,6 +92,26 @@ const hasProof = (record: Record, entries: readonly SessionEntry[]) => {
 	});
 };
 
+const nativeProcess = (resource: any, intents: any[]) => Number.isSafeInteger(resource.pid) && resource.pid > 1 && Number.isSafeInteger(resource.spawnedAt)
+	&& intents.filter((intent) => intent.entryId === resource.entryId && intent.leasePath === resource.leasePath).length === 1;
+
+/** Worker processes that Main may stop and prove absent after a restart. Each native worker must have held its lease
+ * from spawn and have a saved PID; any other saved resource (legacy tab, allocation, continuation) returns undefined. */
+export function agentLeases(record: { resources?: unknown[] }): { leasePath: string; leaseIdentity: ProcessLeaseIdentity; pid: number; spawnedAt: number }[] | undefined {
+	const resources = (record.resources ?? []) as any[];
+	const intents = resources.filter((resource) => resource?.kind === "native-intent");
+	const processes = resources.filter((resource) => resource?.kind === "native-process");
+	const valid = intents.length > 0 && intents.length + processes.length === resources.length
+		&& intents.every((resource) => resource.spawnLease === true && text(resource.leasePath) && isAbsolute(resource.leasePath)
+			&& normalize(resource.leasePath) === resource.leasePath && isProcessLeaseIdentity(resource.leaseIdentity)
+			&& processes.filter((item) => item.entryId === resource.entryId && item.leasePath === resource.leasePath).length === 1)
+		&& processes.every((resource) => nativeProcess(resource, intents));
+	return valid ? intents.map((intent) => {
+		const saved = processes.find((item) => item.entryId === intent.entryId && item.leasePath === intent.leasePath)!;
+		return { leasePath: intent.leasePath, leaseIdentity: intent.leaseIdentity, pid: saved.pid, spawnedAt: saved.spawnedAt };
+	}) : undefined;
+}
+
 const identity = (record: Record) => `${record.sessionId}/${record.taskId}/${record.token}`;
 const evidence = (record: Record, entries: readonly SessionEntry[]) => {
 	const sources = (record.resources ?? []).flatMap((resource: any) => resource?.kind === "continuation-sources" && Array.isArray(resource.sources) ? resource.sources : []);
@@ -125,7 +147,8 @@ function replay(entries: readonly SessionEntry[]): Map<string, Record> {
 			const { release, waiver, ...checkpoint } = record;
 			if (!isDeepStrictEqual({ ...checkpoint, state: "held" }, previous)
 				|| (release === "proved" ? !hasProof(previous!, entries)
-					: waiver!.identity !== identity(previous!) || waiver!.evidence !== evidence(previous!, entries))) {
+					: waiver!.identity !== identity(previous!) || waiver!.evidence !== evidence(previous!, entries)
+						|| (release === "agent-scanned" && !agentLeases(previous!)))) {
 				throw new Error("Direct release has incomplete or changed proof or user consent; protection retained.");
 			}
 		} else held.add(JSON.stringify(record));
@@ -228,12 +251,14 @@ export function registerDirectAdmission(pi: ExtensionAPI, canWrite: (input: unkn
 			claims.add(key); // Claim before the first dialog, not after confirmation.
 			return {
 				close: () => { claims.delete(key); },
-				release(kind: "proved" | "user-unproved", typedIdentity?: string) {
+				/** `agent-scanned`: Main proved that every saved process lease is empty; the receipt keeps the reviewed evidence. */
+				release(kind: "proved" | "user-unproved" | "agent-scanned", typedIdentity?: string) {
 					requireReady();
 					if (!claims.has(key) || !valid()) throw new Error("Direct recovery scope or evidence changed; protection retained.");
 					if (kind === "proved" && !hasProof(reviewed, ctx.sessionManager.getEntries())) throw new Error("Worker termination is unproved; protection retained.");
-					if (kind === "user-unproved" && typedIdentity !== identity(reviewed)) throw new Error("Exact typed reservation identity is required; protection retained.");
-					save({ ...reviewed, state: "released", release: kind, ...(kind === "user-unproved"
+					if (kind !== "proved" && typedIdentity !== identity(reviewed)) throw new Error("Exact typed reservation identity is required; protection retained.");
+					if (kind === "agent-scanned" && !agentLeases(reviewed)) throw new Error("Only native workers that held their lease from spawn permit an agent release; protection retained.");
+					save({ ...reviewed, state: "released", release: kind, ...(kind !== "proved"
 						? { waiver: { identity: typedIdentity!, evidence: savedEvidence } } : {}) });
 					admission.complete(key);
 				},
