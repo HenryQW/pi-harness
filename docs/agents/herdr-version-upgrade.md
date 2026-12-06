@@ -23,7 +23,7 @@ For each listed package, read the matches and record each contact surface that i
 
 A package with only names, prose, or links to other packages is not a consumer. Record its exclusion. Packages in `deprecated/` are out of scope.
 
-For each consumer that requires Herdr, record its minimum Herdr version from its README and from any runtime check, for example the Herdr minimum in `pi-herdr-tools` or `pi-pr`. If the two differ, or the minimum is not stated, record a `change`. An optional integration that works without Herdr, such as `pi-ask-question`'s `herdr:blocked` event, states no minimum; audit only its surface.
+For each consumer that requires Herdr, record its minimum Herdr version from its README and from any runtime check, for example the Herdr minimum in `pi-mux-tools` or `pi-pr`. If the two differ, or the minimum is not stated, record a `change`. An optional integration that works without Herdr, such as `pi-ask-question`'s `herdr:blocked` event, states no minimum; audit only its surface.
 
 ## 2. Inspect the target release
 

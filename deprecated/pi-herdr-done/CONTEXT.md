@@ -1,6 +1,6 @@
 # Pi Herdr Done (retired)
 
-This archive records the original worktree-completion context, first absorbed into [Pi Herdr Clone](../pi-herdr-clone/CONTEXT.md). The active replacement is [Pi Herdr Tools](../../extensions/pi-herdr-tools/CONTEXT.md).
+This archive records the original worktree-completion context, first absorbed into [Pi Herdr Clone](../pi-herdr-clone/CONTEXT.md). The active replacement is [Pi Mux Tools](../../extensions/pi-mux-tools/CONTEXT.md).
 
 ## Language
 

@@ -1,6 +1,6 @@
-# Pi Herdr Tools
+# Pi Mux Tools
 
-Pi Herdr Tools connects human-directed Pi conversations to Herdr tabs, panes, and worktrees, and to Rex windows and blocks in Rex mode. Conversation clones, side questions, and worktree handoffs are distinct from checked subagent delegation.
+Pi Mux Tools connects human-directed Pi conversations to Herdr tabs, panes, and worktrees, and to Rex windows and blocks in Rex mode. Conversation clones, side questions, and worktree handoffs are distinct from checked subagent delegation.
 
 ## Language
 

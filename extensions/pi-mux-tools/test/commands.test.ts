@@ -54,7 +54,7 @@ test("installed standalone runner drains substantial output and trailing bytes b
 	const command = `exec '${process.execPath}' -e 'process.stdout.write("x".repeat(2 * 1024 * 1024)); process.stdout.end("a b\\n雪\\n")'`;
 	for (const [script, expected, code] of [[command, "succeeded", 0], ["printf 'failed' >&2; exit 7", "failed", 7]] as const) {
 		const f = await fixture(t, script, { outputBytes: Buffer.byteLength(output) + 1024 });
-		const installed = join(f.root, "node_modules", "@henryqw", "pi-herdr-tools");
+		const installed = join(f.root, "node_modules", "@henryqw", "pi-mux-tools");
 		await mkdir(installed, { recursive: true });
 		await cp(new URL("../package.json", import.meta.url), join(installed, "package.json"));
 		await cp(new URL("../dist", import.meta.url), join(installed, "dist"), { recursive: true });

@@ -1,6 +1,6 @@
 # `@henryqw/pi-rex`
 
-Call the [Rex](https://www.superlogical.com/rex) command-line interface (CLI) from Node through one shared package, and choose between Herdr mode and Rex mode. Extension authors share process handling and mode selection without copying the list of Rex commands. Pi users usually install an extension that uses it, such as [`@henryqw/pi-herdr-tools`](https://pi.henry.wang/extensions/pi-herdr-tools) or [`@henryqw/pi-pr`](https://pi.henry.wang/extensions/pi-pr).
+Call the [Rex](https://www.superlogical.com/rex) command-line interface (CLI) from Node through one shared package, and choose between Herdr mode and Rex mode. Extension authors share process handling and mode selection without copying the list of Rex commands. Pi users usually install an extension that uses it, such as [`@henryqw/pi-mux-tools`](https://pi.henry.wang/extensions/pi-mux-tools) or [`@henryqw/pi-pr`](https://pi.henry.wang/extensions/pi-pr).
 
 ## Install
 

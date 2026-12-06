@@ -17,4 +17,4 @@ Use `@henryqw/pi-rex` as the shared Rex CLI boundary, beside `@henryqw/pi-herdr`
 
 - A package that supports both multiplexers depends on both clients.
 - A package that needs only Rex does not load Herdr code.
-- `@henryqw/pi-herdr-tools` keeps its name; Rex mode covers only features that need no Herdr worktree workspaces, main-tab tokens, or socket identity.
+- `@henryqw/pi-herdr-tools` is renamed `@henryqw/pi-mux-tools`, because it is no longer Herdr only. Its config folder, task IDs, Herdr metadata source, and session entry types keep the `pi-herdr-tools` storage key, so existing settings and records need no migration. Rex mode covers only features that need no Herdr worktree workspaces, main-tab tokens, or socket identity.

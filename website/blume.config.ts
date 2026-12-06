@@ -138,20 +138,24 @@ export default defineConfig({
       to: "https://github.com/HenryQW/pi-harness/blob/main/deprecated/pi-multi-codex/README.md",
     },
     {
+      from: "/extensions/pi-herdr-tools",
+      to: "/extensions/pi-mux-tools",
+    },
+    {
       from: "/extensions/pi-herdr-btw",
-      to: "/extensions/pi-herdr-tools",
+      to: "/extensions/pi-mux-tools",
     },
     {
       from: "/extensions/pi-herdr-clone",
-      to: "/extensions/pi-herdr-tools",
+      to: "/extensions/pi-mux-tools",
     },
     {
       from: "/extensions/pi-herdr-rename",
-      to: "/extensions/pi-herdr-tools",
+      to: "/extensions/pi-mux-tools",
     },
     {
       from: "/extensions/pi-herdr-done",
-      to: "/extensions/pi-herdr-tools",
+      to: "/extensions/pi-mux-tools",
     },
     {
       from: "/extensions/pi-open-in",

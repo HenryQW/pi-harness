@@ -24,9 +24,9 @@ EXTENSIONS='
 @henryqw/pi-deps
 @henryqw/pi-footer
 @henryqw/pi-goal
-@henryqw/pi-herdr-tools
 @henryqw/pi-magpie
 @henryqw/pi-memory
+@henryqw/pi-mux-tools
 @henryqw/pi-notes
 @henryqw/pi-pr
 @henryqw/pi-rtk-test
@@ -436,7 +436,7 @@ list_package_sources() {
 
 remove_retired_package_sources() {
   case "$1" in
-    "@henryqw/pi-herdr-tools") retired_sources="npm:@henryqw/pi-herdr-btw npm:@henryqw/pi-herdr-clone npm:@henryqw/pi-herdr-rename npm:@henryqw/pi-herdr-done" ;;
+    "@henryqw/pi-mux-tools") retired_sources="npm:@henryqw/pi-herdr-tools npm:@henryqw/pi-herdr-btw npm:@henryqw/pi-herdr-clone npm:@henryqw/pi-herdr-rename npm:@henryqw/pi-herdr-done" ;;
     "@henryqw/pi-footer") retired_sources="npm:@henryqw/pi-open-in" ;;
     *) return 0 ;;
   esac

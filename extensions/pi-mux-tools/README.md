@@ -1,12 +1,12 @@
-# `@henryqw/pi-herdr-tools`
+# `@henryqw/pi-mux-tools`
 
-Run bounded background commands, clone conversations, hand off tasks, and ask side questions in Herdr. Name conversations, see where idle conversations stopped, and finish worktrees with explicit safety checks.
+Run bounded background commands, clone conversations, hand off tasks, and ask side questions in a terminal multiplexer (mux): Herdr or Rex. Name conversations, see where idle conversations stopped, and finish worktrees with explicit safety checks.
 
 ## Install
 
 ```sh
 pi install npm:@henryqw/pi-task-models
-pi install npm:@henryqw/pi-herdr-tools
+pi install npm:@henryqw/pi-mux-tools
 ```
 
 This package requires Pi 1.8.0 or later in the 1.x series. In a Herdr-managed Pi pane, use Herdr 0.9.3 or later. In a Rex pane, use Rex 1.0 or later; see [Rex mode](#rex-mode). Outside both, rename still sets the Pi session title.
@@ -354,7 +354,7 @@ Cleanup runs `git worktree remove <checkout>`, closes other tabs in the current 
 
 ## Config
 
-Package-owned: `~/.pi/agent/config/pi-herdr-tools/config.json`. For the shared rules, see [Config files](https://pi.henry.wang/overview#config-files). Side-thread settings are under `btw`; command limits are at the root.
+Package-owned: `~/.pi/agent/config/pi-herdr-tools/config.json`. The package was named `@henryqw/pi-herdr-tools`; its config, task IDs, and state keep that storage key. For the shared rules, see [Config files](https://pi.henry.wang/overview#config-files). Side-thread settings are under `btw`; command limits are at the root.
 
 ```json
 {

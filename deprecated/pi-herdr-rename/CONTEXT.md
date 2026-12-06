@@ -1,6 +1,6 @@
 # Pi Herdr Rename (retired)
 
-This archive records the former conversation-title context, now part of [Pi Herdr Tools](../../extensions/pi-herdr-tools/CONTEXT.md). These definitions describe its archived title and branch policy.
+This archive records the former conversation-title context, now part of [Pi Mux Tools](../../extensions/pi-mux-tools/CONTEXT.md). These definitions describe its archived title and branch policy.
 
 ## Language
 

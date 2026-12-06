@@ -17,7 +17,7 @@ Requires Pi 1.8.0 or later in the 1.x series. Update installed consumer packages
 | Package | Relationship | Purpose |
 | --- | --- | --- |
 | [`@henryqw/pi-auto-compact`](https://pi.henry.wang/extensions/pi-auto-compact) | Consumer | Compaction defaults to `fast`. |
-| [`@henryqw/pi-herdr-tools`](https://pi.henry.wang/extensions/pi-herdr-tools) | Consumer | Side-thread and rename tasks default to `fast`. |
+| [`@henryqw/pi-mux-tools`](https://pi.henry.wang/extensions/pi-mux-tools) | Consumer | Side-thread and rename tasks default to `fast`. |
 | [`@henryqw/pi-memory`](https://pi.henry.wang/extensions/pi-memory) | Consumer | Candidate review, `/remember` preparation, and `/dream` promotion default to `balanced`. |
 | [`@henryqw/pi-subagent`](https://pi.henry.wang/extensions/pi-subagent) | Consumer | Selects a model and thinking level for each direct worker role. |
 

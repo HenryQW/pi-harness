@@ -1,11 +1,13 @@
 {
-  "name": "@henryqw/pi-herdr-tools",
+  "name": "@henryqw/pi-mux-tools",
   "version": "6.4.0",
-  "description": "Clone, hand off, name, and finish Pi conversations in Herdr, with mergeable side questions.",
+  "description": "Clone, hand off, name, and finish Pi conversations in Herdr or Rex, with mergeable side questions.",
   "keywords": [
     "pi-package",
     "pi",
     "herdr",
+    "multiplexer",
+    "rex",
     "session",
     "clone",
     "side-thread",
@@ -53,7 +55,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/HenryQW/pi-harness.git",
-    "directory": "extensions/pi-herdr-tools"
+    "directory": "extensions/pi-mux-tools"
   },
   "bugs": {
     "url": "https://github.com/HenryQW/pi-harness/issues"
