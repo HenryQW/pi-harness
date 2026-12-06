@@ -3,11 +3,11 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { createHerdrClient, withWorktreeLock } from "@henryqw/pi-herdr";
+import { createHerdrClient, withWorktreeLock } from "@henryqw/pi-mux";
 import { executeTaskRoutes, registerModelTask, registerTaskModelsConfigReporting, type ModelTask, type ResolvedTaskRoute } from "@henryqw/pi-task-models";
 import { configuredTaskRoutes } from "./task-models.ts";
 import { withMainTab } from "./main-tab.ts";
-import { createRexClient, inspectRexBlock, inspectRexSession, renameRexBlock, renameRexWindow } from "@henryqw/pi-rex";
+import { createRexClient, inspectRexBlock, inspectRexSession, renameRexBlock, renameRexWindow } from "@henryqw/pi-mux";
 import { currentPlace, herdrOnly } from "./mux.ts";
 
 

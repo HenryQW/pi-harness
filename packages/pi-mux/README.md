@@ -1,29 +1,43 @@
-# `@henryqw/pi-herdr`
+# `@henryqw/pi-mux`
 
-Call the Herdr command-line interface (CLI) or Unix socket from Node through one shared package. Extension authors share process handling without copying the list of Herdr commands. Pi users usually install a Herdr companion extension instead.
+Call the Herdr and [Rex](https://www.superlogical.com/rex) terminal multiplexers from Node through one shared package. It holds the Herdr command-line interface (CLI) and socket client and the Rex CLI client. It also holds checkout admission, path locks, and the choice between Herdr mode and Rex mode. Extension authors share process handling without copying the list of commands. Pi users usually install an extension that uses it, such as [`@henryqw/pi-mux-tools`](https://pi.henry.wang/extensions/pi-mux-tools) or [`@henryqw/pi-pr`](https://pi.henry.wang/extensions/pi-pr).
 
 ## Install
 
 ```bash
-npm install @henryqw/pi-herdr
+npm install @henryqw/pi-mux
 ```
 
-Install the Herdr CLI. Make `herdr` available on the calling process's `PATH`. The client requires Herdr 0.9.3 or later. Run `herdr --version` to verify the version.
+For Herdr, install the Herdr CLI. Make `herdr` available on the calling process's `PATH`. The client requires Herdr 0.9.3 or later. Run `herdr --version` to verify the version.
+
+For Rex, the client runs `$REX_BIN_DIR/rex`, which Rex sets in each pane, and otherwise `rex` on `PATH`. It requires Rex 1.0 or later. Run `rex whoami` to verify the server.
 
 ## Use
 
 Create a Herdr Client. Run a command. The client returns the parsed response.
 
 ```ts
-import { createHerdrClient } from "@henryqw/pi-herdr";
+import { createHerdrClient } from "@henryqw/pi-mux";
 
 const herdr = createHerdrClient(pi.exec.bind(pi));
 const response = await herdr.json(["agent", "list"], { cwd: ctx.cwd });
 ```
 
+
+Rex mode:
+
+```ts
+import { createRexClient, currentRexBlock, inspectRexBlock, resolveMultiplexer } from "@henryqw/pi-mux";
+
+if (resolveMultiplexer().mode === "rex") {
+	const rex = createRexClient(pi.exec.bind(pi));
+	const { sessionId } = await inspectRexBlock(rex, currentRexBlock()!, { cwd: ctx.cwd });
+}
+```
+
 For a ready-to-use Pi workflow, see [`@henryqw/pi-mux-tools`](https://pi.henry.wang/extensions/pi-mux-tools).
 
-## API
+## Herdr API
 
 | Surface | Type | Purpose |
 | --- | --- | --- |
@@ -42,7 +56,7 @@ For a ready-to-use Pi workflow, see [`@henryqw/pi-mux-tools`](https://pi.henry.w
 ### Socket requests
 
 ```ts
-import { requestHerdr } from "@henryqw/pi-herdr";
+import { requestHerdr } from "@henryqw/pi-mux";
 
 const result = await requestHerdr("session.snapshot", {}, { signal });
 ```
@@ -105,3 +119,41 @@ On macOS, a shell that starts or runs a prompt hook can lose Enter for a launch 
 The helper skips the probe when the shell does not own the group, so `agent start` reports `agent_pane_busy` for an occupied pane. If the probe fails, the helper returns its result without starting the agent. It retries `agent_pane_busy` up to five tries when the caller's policy permits it, then returns the raw final result.
 
 Callers build Pi-specific arguments and validate responses. Herdr defines the supported commands and response shapes.
+
+## Mode
+
+`detectMultiplexer(env, setting)` returns `herdr`, `rex`, or `undefined` outside both.
+
+| Setting | Result |
+| --- | --- |
+| `auto` (default) | The innermost multiplexer. Herdr started in a Rex pane inherits `REX_BLOCK`, so Herdr's pane variables win. |
+| `herdr` | Herdr mode when Herdr's pane variables are present. |
+| `rex` | Rex mode when `REX_BLOCK` is present. |
+
+`resolveMultiplexer()` reads the setting from `~/.pi/agent/config/pi-mux/config.json`:
+
+```json
+{ "multiplexer": "auto" }
+```
+
+An invalid file falls back to `auto` and returns its problems in `issues`.
+
+## Rex API
+
+Every helper that targets a block, window, or session passes `-s SESSION`. Rex resolves even a full ID only in the caller's session unless the command names another session.
+
+| Surface | Type | Purpose |
+| --- | --- | --- |
+| `createRexClient` | function | Returns `exec`, `run` (requires exit 0, returns stdout), and `json` (parses one JSON object). |
+| `rexCommandFailure`, `isRexNotFound` | function | Format a failed command; detect a missing target (exit 3). |
+| `RexCommandError`, `isRexRejection` | class, function | A failed `run` or `json` call; `isRexRejection` is true only when Rex answered and refused (non-zero exit, not killed). A timeout or kill does not prove that the command did not run. |
+| `detectMultiplexer`, `resolveMultiplexer` | function | Choose Herdr mode or Rex mode; see Mode. |
+| `currentRexBlock` | function | Reads the pane block ID from `REX_BLOCK`. |
+| `inspectRexBlock`, `inspectRexSession` | function | Return the block's session and window, or the session label and windows. |
+| `rexSplit`, `rexNewWindow` | function | Start a command in a new split or a new window. Rex starts it directly, so no shell-prompt probe is needed. |
+| `rexWait` | function | Returns `exited` with the child's exit code, `timeout`, or `gone` for a block that closed first. |
+| `rexCapture`, `rexSend` | function | Read a block's text, or type text into it. |
+| `renameRexSession`, `renameRexWindow`, `renameRexBlock` | function | Set a label. |
+| `closeRexBlock`, `focusRexBlock` | function | Close a block (false when it was already gone), or focus it. |
+
+Pi 1.8.0 reports its own program status to Rex (OSC 7501), including dialogs that wait for input, so this package writes no status sequences.

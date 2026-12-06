@@ -17,8 +17,7 @@ CI repair requires `gh api --help` to list `--allow-escape-sequences`. Upgrade `
 | Package | Relationship | Purpose |
 | --- | --- | --- |
 | [`@henryqw/pi-footer`](https://pi.henry.wang/extensions/pi-footer) | Improves | Shows the PR footer status in the shared footer. |
-| [`@henryqw/pi-herdr`](https://pi.henry.wang/packages/pi-herdr) | Required | Provides the Herdr CLI client for workspace renaming. |
-| [`@henryqw/pi-rex`](https://pi.henry.wang/packages/pi-rex) | Required | Provides the Rex CLI client and the Herdr or Rex mode for session renaming. |
+| [`@henryqw/pi-mux`](https://pi.henry.wang/packages/pi-mux) | Required | Provides the Herdr and Rex CLI clients and the Herdr or Rex mode for workspace or session renaming. |
 | [`@henryqw/pi-process`](https://pi.henry.wang/packages/pi-process) | Required | Runs child processes with limits. |
 
 Workspace renaming is optional and requires Herdr 0.9.3 or later, or Rex. Other functions work outside both.
@@ -231,7 +230,7 @@ The UI stays silent outside Git until you select a worktree, or without a suppor
 
 Background Git network commands cannot prompt in the terminal. If Secure Shell (SSH) host key verification fails, Pi reports an error. Verify the host key with your Git provider, then connect to that host in a terminal to update `known_hosts`. Pi does not add the key itself. Git uses your SSH configuration.
 
-After creation, Pi adds the prefix `#<number> • ` to the label of the place that holds it. The branch name stays unchanged. The mode comes from [`@henryqw/pi-rex`](https://pi.henry.wang/packages/pi-rex): the innermost multiplexer, or the `multiplexer` setting.
+After creation, Pi adds the prefix `#<number> • ` to the label of the place that holds it. The branch name stays unchanged. The mode comes from [`@henryqw/pi-mux`](https://pi.henry.wang/packages/pi-mux): the innermost multiplexer, or the `multiplexer` setting.
 
 | Mode | Requires | Renames | Failure message |
 | --- | --- | --- | --- |

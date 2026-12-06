@@ -17,8 +17,7 @@ Configure `fast` in `/task-models`.
 
 | Package | Relationship | Purpose |
 | --- | --- | --- |
-| [`@henryqw/pi-herdr`](https://pi.henry.wang/packages/pi-herdr) | Required | Herdr CLI access. |
-| [`@henryqw/pi-rex`](https://pi.henry.wang/packages/pi-rex) | Required | Rex CLI access and the choice between Herdr mode and Rex mode. |
+| [`@henryqw/pi-mux`](https://pi.henry.wang/packages/pi-mux) | Required | Herdr and Rex CLI access, and the choice between Herdr mode and Rex mode. |
 | [`@henryqw/pi-memory`](https://pi.henry.wang/extensions/pi-memory) | Improves | Keeps Main-only memory and dream advice out of side threads. |
 | [`@henryqw/pi-task-models`](https://pi.henry.wang/extensions/pi-task-models) | Required | Model profiles for titles, idle recaps, and side threads. |
 
@@ -269,7 +268,7 @@ Status clears on answer, cancellation, failure, `/reload`, session switch, or ex
 
 ### Rex mode
 
-In a [Rex](https://www.superlogical.com/rex) pane, the package runs in Rex mode. `@henryqw/pi-rex` chooses the mode from the pane variables and its `multiplexer` setting; in `auto`, the innermost multiplexer wins.
+In a [Rex](https://www.superlogical.com/rex) pane, the package runs in Rex mode. `@henryqw/pi-mux` chooses the mode from the pane variables and its `multiplexer` setting; in `auto`, the innermost multiplexer wins.
 
 | Feature | Rex mode |
 | --- | --- |

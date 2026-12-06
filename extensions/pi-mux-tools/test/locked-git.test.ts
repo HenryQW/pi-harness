@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { withWorktreeLock } from "@henryqw/pi-herdr";
+import { withWorktreeLock } from "@henryqw/pi-mux";
 import { runLockedGit } from "../internal/locked-git.ts";
 
-const client = JSON.stringify(import.meta.resolve("@henryqw/pi-herdr"));
+const client = JSON.stringify(import.meta.resolve("@henryqw/pi-mux"));
 const helper = JSON.stringify(new URL("../internal/locked-git.ts", import.meta.url).href);
 const state = JSON.stringify(new URL("../internal/command-state.ts", import.meta.url).href);
 async function waitFor(check: () => Promise<boolean>) {

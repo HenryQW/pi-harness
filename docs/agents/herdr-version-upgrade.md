@@ -16,7 +16,7 @@ For each listed package, read the matches and record each contact surface that i
 
 | Surface | Examples |
 | --- | --- |
-| CLI commands and their output | `herdr.run([...])`, `herdr.json([...])` through `@henryqw/pi-herdr`, or a direct `herdr` subprocess |
+| CLI commands and their output | `herdr.run([...])`, `herdr.json([...])` through `@henryqw/pi-mux`, or a direct `herdr` subprocess |
 | Environment variables | `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_TAB_ID`, `HERDR_WORKSPACE_ID` |
 | Pi events read by Herdr's Pi integration | `herdr:blocked` |
 | Herdr paths and naming | `~/.herdr/worktrees/...` |

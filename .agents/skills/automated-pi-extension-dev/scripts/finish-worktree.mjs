@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { withPathLock } from "../../../../packages/pi-herdr/src/path-lock.ts";
+import { withPathLock } from "../../../../packages/pi-mux/src/path-lock.ts";
 import { extensionConfigDir } from "../../../../packages/pi-config-store/src/index.ts";
 import { withCommandRemovalGuard } from "../../../../extensions/pi-mux-tools/internal/command-state.ts";
 

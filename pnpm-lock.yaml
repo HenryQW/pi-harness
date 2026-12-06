@@ -178,12 +178,9 @@ importers:
       '@henryqw/pi-config-store':
         specifier: ^4.1.3
         version: link:../../packages/pi-config-store
-      '@henryqw/pi-herdr':
-        specifier: ^0.7.0
-        version: link:../../packages/pi-herdr
-      '@henryqw/pi-rex':
+      '@henryqw/pi-mux':
         specifier: ^0.1.0
-        version: link:../../packages/pi-rex
+        version: link:../../packages/pi-mux
       '@henryqw/pi-task-models':
         specifier: ^11.0.1
         version: link:../pi-task-models
@@ -222,15 +219,12 @@ importers:
       '@henryqw/pi-config-store':
         specifier: ^4.1.3
         version: link:../../packages/pi-config-store
-      '@henryqw/pi-herdr':
-        specifier: ^0.7.0
-        version: link:../../packages/pi-herdr
+      '@henryqw/pi-mux':
+        specifier: ^0.1.0
+        version: link:../../packages/pi-mux
       '@henryqw/pi-process':
         specifier: ^0.3.0
         version: link:../../packages/pi-process
-      '@henryqw/pi-rex':
-        specifier: ^0.1.0
-        version: link:../../packages/pi-rex
       proper-lockfile:
         specifier: ^4.1.2
         version: 4.1.2
@@ -287,9 +281,9 @@ importers:
       '@henryqw/pi-config-store':
         specifier: ^4.1.3
         version: link:../../packages/pi-config-store
-      '@henryqw/pi-herdr':
-        specifier: ^0.7.0
-        version: link:../../packages/pi-herdr
+      '@henryqw/pi-mux':
+        specifier: ^0.1.0
+        version: link:../../packages/pi-mux
       '@henryqw/pi-process':
         specifier: ^0.3.0
         version: link:../../packages/pi-process
@@ -357,15 +351,13 @@ importers:
         specifier: ^4.1.4
         version: 4.1.4
 
-  packages/pi-herdr: {}
-
-  packages/pi-process: {}
-
-  packages/pi-rex:
+  packages/pi-mux:
     dependencies:
       '@henryqw/pi-config-store':
         specifier: ^4.3.0
         version: link:../pi-config-store
+
+  packages/pi-process: {}
 
   website:
     devDependencies:

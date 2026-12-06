@@ -8,7 +8,7 @@ import { extensionConfigDir, registerConfigReporting } from "@henryqw/pi-config-
 import { createHerdrToolsConfigStore } from "./config.ts";
 import { showCommandOutput, showCommandText } from "./command-output.ts";
 import { selectCommandOutput } from "./command-select.ts";
-import { checkoutAdmission, checkoutKey, HerdrRequestError, requestHerdr, withWorktreeLock, type CheckoutAdmission } from "@henryqw/pi-herdr";
+import { checkoutAdmission, checkoutKey, HerdrRequestError, requestHerdr, withWorktreeLock, type CheckoutAdmission } from "@henryqw/pi-mux";
 import { cancelJob, inventoryJobs, jobId, listJobs, outputTail, privateDirectory, pruneExpired, pruneJob, readJob, readPrivate, readPublishedSpec, recordNonDispatch, recoveryDiagnostic, releaseJob, terminal, userReleased, validateSpec, withCommandRemovalGuard, withCommandStoreLock, writePrivate, type Job, type JobSpec } from "./command-state.ts";
 import { currentPlace, herdrOnly } from "./mux.ts";
 

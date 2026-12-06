@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExecResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createHerdrClient, withWorktreeLock } from "@henryqw/pi-herdr";
+import { createHerdrClient, withWorktreeLock } from "@henryqw/pi-mux";
 import { verifyPaneTarget, requiredString } from "./worktree.ts";
 import { absolutePath } from "./repository.ts";
 import { CommandRemovalBlocked, CommandStoreBusy } from "./command-state.ts";

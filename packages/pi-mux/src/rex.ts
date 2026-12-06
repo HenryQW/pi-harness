@@ -116,10 +116,10 @@ export function detectMultiplexer(env: Env = process.env, setting: MultiplexerSe
 	return undefined;
 }
 
-/** The shared setting file `<agentDir>/config/pi-rex/config.json`: `{ "multiplexer": "auto" | "herdr" | "rex" }`. */
+/** The shared setting file `<agentDir>/config/pi-mux/config.json`: `{ "multiplexer": "auto" | "herdr" | "rex" }`. */
 export function createMultiplexerConfigStore(agentDir?: string) {
 	return createConfigStore({
-		extensionId: "pi-rex",
+		extensionId: "pi-mux",
 		agentDir,
 		fields: { multiplexer: field(parsers.oneOf(MULTIPLEXER_SETTINGS), "auto" as MultiplexerSetting) },
 	});

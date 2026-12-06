@@ -113,4 +113,4 @@ _Avoid_: session summary, compaction summary
 The Herdr indication that Pi waits for a user answer in an interactive dialog. It carries no dialog title or content.
 
 **Rex mode**:
-The mode chosen by `@henryqw/pi-rex` in a Rex pane. Side threads, tab clones, and titles use Rex blocks and windows; features that need Herdr worktree workspaces or socket identity stay Herdr only.
+The mode chosen by `@henryqw/pi-mux` in a Rex pane. Side threads, tab clones, and titles use Rex blocks and windows; features that need Herdr worktree workspaces or socket identity stay Herdr only.

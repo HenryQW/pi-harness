@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { HerdrClient } from "@henryqw/pi-herdr";
+import type { HerdrClient } from "@henryqw/pi-mux";
 import type { HerdrWorkspace } from "./worktree.ts";
 
 type Git = Pick<ExtensionAPI, "exec">;

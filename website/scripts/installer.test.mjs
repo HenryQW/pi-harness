@@ -157,7 +157,7 @@ test("installer stays synchronized with every public Pi package", () => {
   assert.deepEqual(packageNamesFromInstaller(source), names);
   assert.equal(renderInstaller(source, names), source);
   assert.ok(!names.includes("@henryqw/pi-config-store"));
-  assert.ok(!names.includes("@henryqw/pi-herdr"));
+  assert.ok(!names.includes("@henryqw/pi-mux"));
   assert.ok(!names.includes("@henryqw/pi-auto-dag"));
   assert.ok(!names.includes("@henryqw/pi-orchestrator"));
   assert.ok(names.includes("@henryqw/pi-subagent"));

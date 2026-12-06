@@ -1,6 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { HerdrExecResult } from "@henryqw/pi-herdr";
+import type { HerdrExecResult } from "@henryqw/pi-mux";
 
 export const PI_SUBAGENT_PROCESS_LEASE = "PI_SUBAGENT_PROCESS_LEASE";
 

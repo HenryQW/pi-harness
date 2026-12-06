@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
 import { AgentSessionRuntime, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { checkoutAdmission } from "@henryqw/pi-herdr";
+import { checkoutAdmission } from "@henryqw/pi-mux";
 import subagentExtension from "../extensions/subagent.ts";
 import { registerDirectAdmission } from "../extensions/admission.ts";
 
@@ -32,12 +32,12 @@ async function native(t: TestContext, journalOnly = false, older?: "no-capabilit
 	let registerJournal = registerDirectAdmission;
 	if (older) {
 		const copy = join(root, "older-admission.mjs");
-		await writeFile(copy, await readFile(new URL("../../../packages/pi-herdr/dist/admission.js", import.meta.url), "utf8"));
+		await writeFile(copy, await readFile(new URL("../../../packages/pi-mux/dist/admission.js", import.meta.url), "utf8"));
 		previousCoordinator = (await import(pathToFileURL(copy).href)).checkoutAdmission;
 		await writeFile(join(root, "legacy-surface.mjs"), 'export { checkoutAdmission, registerCheckoutAdmission } from "./older-admission.mjs";');
 		const journalCopy = join(root, "journal.ts");
 		await writeFile(journalCopy, (await readFile(new URL("../extensions/admission.ts", import.meta.url), "utf8"))
-			.replaceAll('"@henryqw/pi-herdr"', '"./legacy-surface.mjs"')
+			.replaceAll('"@henryqw/pi-mux"', '"./legacy-surface.mjs"')
 			.replaceAll('"../dist/process-lease.js"', JSON.stringify(new URL("../dist/process-lease.js", import.meta.url).href)));
 		registerJournal = (await import(pathToFileURL(journalCopy).href)).registerDirectAdmission;
 	}

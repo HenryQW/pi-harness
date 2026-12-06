@@ -167,7 +167,11 @@ export default defineConfig({
     },
     {
       from: "/extensions/pi-herdr",
-      to: "/packages/pi-herdr",
+      to: "/packages/pi-mux",
+    },
+    {
+      from: "/packages/pi-herdr",
+      to: "/packages/pi-mux",
     },
     {
       from: "/deprecated",

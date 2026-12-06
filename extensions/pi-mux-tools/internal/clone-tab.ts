@@ -14,7 +14,7 @@ import {
 	withWorktreeLock,
 	type HerdrClient,
 	type HerdrExecResult,
-} from "@henryqw/pi-herdr";
+} from "@henryqw/pi-mux";
 import {
 	createWorktree,
 	errorMessage,
@@ -27,7 +27,7 @@ import {
 } from "./worktree.ts";
 
 import { selectWorktreeSource, verifyCheckout } from "./repository.ts";
-import { createRexClient, inspectRexBlock, isRexRejection, rexNewWindow } from "@henryqw/pi-rex";
+import { createRexClient, inspectRexBlock, isRexRejection, rexNewWindow } from "@henryqw/pi-mux";
 import { currentPlace, herdrOnly } from "./mux.ts";
 
 type SourceSession = {

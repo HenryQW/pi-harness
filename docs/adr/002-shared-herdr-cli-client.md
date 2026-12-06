@@ -1,6 +1,7 @@
 # 002. Shared Herdr CLI Client
 
 - **Status:** accepted
+- **Note:** `@henryqw/pi-herdr` became `@henryqw/pi-mux`; see [ADR 024](024-one-multiplexer-client.md).
 - **Date:** 2026-08-11
 
 ## Context

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { absolutePath, type WorktreeSource } from "./repository.ts";
-import { herdrCommandFailure, startPiAgent, type HerdrClient, type HerdrExecResult } from "@henryqw/pi-herdr";
+import { herdrCommandFailure, startPiAgent, type HerdrClient, type HerdrExecResult } from "@henryqw/pi-mux";
 
 type Herdr = HerdrClient<{ cwd: string }>;
 

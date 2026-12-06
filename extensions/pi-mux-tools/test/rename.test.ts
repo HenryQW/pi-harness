@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { withWorktreeLock } from "@henryqw/pi-herdr";
+import { withWorktreeLock } from "@henryqw/pi-mux";
 import herdrRenameExtension from "../internal/rename.ts";
 import { withRexBlock } from "./helper.ts";
 
@@ -188,8 +188,8 @@ test("a pane ID without Herdr mode only persists the Pi title", async () => {
 
 test("main-tab rejects forced Rex mode before inherited Herdr variables reach the Herdr workflow", async () => {
 	await withAgentDir(async (dir) => {
-		await mkdir(join(dir, "config", "pi-rex"), { recursive: true });
-		await writeFile(join(dir, "config", "pi-rex", "config.json"), JSON.stringify({ multiplexer: "rex" }));
+		await mkdir(join(dir, "config", "pi-mux"), { recursive: true });
+		await writeFile(join(dir, "config", "pi-mux", "config.json"), JSON.stringify({ multiplexer: "rex" }));
 		const previousBlock = process.env.REX_BLOCK;
 		process.env.HERDR_ENV = "1";
 		process.env.HERDR_PANE_ID = "pane-1";

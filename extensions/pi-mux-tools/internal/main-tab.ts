@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { writePrivateTextFileAtomically } from "@henryqw/pi-config-store";
-import { withWorktreeLock, type HerdrClient } from "@henryqw/pi-herdr";
+import { withWorktreeLock, type HerdrClient } from "@henryqw/pi-mux";
 
 const MAX_BYTES = 65_536;
 const TOKEN = "pi_harness_main_tab";

@@ -3,8 +3,8 @@ import { dirname, isAbsolute, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isProcessLeaseIdentity } from "../dist/process-lease.js";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import * as herdr from "@henryqw/pi-herdr";
-export { registerCheckoutAdmission } from "@henryqw/pi-herdr";
+import * as herdr from "@henryqw/pi-mux";
+export { registerCheckoutAdmission } from "@henryqw/pi-mux";
 
 const JOURNAL = "subagent-direct-admission";
 // An older installed package must still load this gate instead of failing a named import.

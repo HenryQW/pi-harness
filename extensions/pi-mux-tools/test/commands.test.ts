@@ -11,7 +11,7 @@ import timers, { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { Compile } from "typebox/compile";
 import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { checkoutAdmission, HerdrRequestError, withWorktreeLock } from "@henryqw/pi-herdr";
+import { checkoutAdmission, HerdrRequestError, withWorktreeLock } from "@henryqw/pi-mux";
 import { extensionConfigDir } from "@henryqw/pi-config-store";
 import { KeybindingsManager, stripTerminalSequences, TUI_KEYBINDINGS, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { CommandManager, commandParameters, registerCommands, validateRequest } from "../internal/commands.ts";
@@ -58,7 +58,7 @@ test("installed standalone runner drains substantial output and trailing bytes b
 		await mkdir(installed, { recursive: true });
 		await cp(new URL("../package.json", import.meta.url), join(installed, "package.json"));
 		await cp(new URL("../dist", import.meta.url), join(installed, "dist"), { recursive: true });
-		await symlink(await realpath(new URL("../node_modules/@henryqw/pi-herdr", import.meta.url)), join(f.root, "node_modules", "@henryqw", "pi-herdr"), "dir");
+		await symlink(await realpath(new URL("../node_modules/@henryqw/pi-mux", import.meta.url)), join(f.root, "node_modules", "@henryqw", "pi-herdr"), "dir");
 		assert.equal(await start(f.dir, f.spec, join(installed, "dist", "command-runner.js")).done, 0);
 		const job = await readJob(f.dir);
 		assert.equal(job.state, expected); assert.equal(job.result?.exitCode, code);
@@ -154,7 +154,7 @@ test("shared recovery refuses a pipe in completed history without holding its lo
 	const script = `import assert from "node:assert/strict";
 		import { lstat, readFile } from "node:fs/promises";
 		import { EventEmitter } from "node:events";
-		import { withWorktreeLock } from ${JSON.stringify(import.meta.resolve("@henryqw/pi-herdr"))};
+		import { withWorktreeLock } from ${JSON.stringify(import.meta.resolve("@henryqw/pi-mux"))};
 		import { registerCommands } from ${JSON.stringify(new URL("../internal/commands.ts", import.meta.url).href)};
 		process.env.PI_CODING_AGENT_DIR = process.argv[1];
 		const handlers = new Map(), bus = new EventEmitter();

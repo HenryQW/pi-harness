@@ -44,7 +44,7 @@
     ]
   },
   "scripts": {
-    "build": "pnpm --filter @henryqw/pi-config-store --filter @henryqw/pi-herdr --filter @henryqw/pi-rex --filter @henryqw/pi-mux-tools --filter @henryqw/pi-process --filter @henryqw/pi-subagent --filter @henryqw/pi-task-models --filter @henryqw/pi-ask-question run build",
+    "build": "pnpm --filter @henryqw/pi-config-store --filter @henryqw/pi-mux --filter @henryqw/pi-mux-tools --filter @henryqw/pi-process --filter @henryqw/pi-subagent --filter @henryqw/pi-task-models --filter @henryqw/pi-ask-question run build",
     "postinstall": "pnpm run build",
     "test": "pnpm run test:root && node scripts/test-workspaces.mjs",
     "test:root": "node --test scripts/*.test.mjs && node --test 'evals/**/*.test.ts'",

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { HerdrClient } from "@henryqw/pi-herdr";
+import type { HerdrClient } from "@henryqw/pi-mux";
 import { withMainTab } from "../internal/main-tab.ts";
 
 const TOKEN = "pi_harness_main_tab";

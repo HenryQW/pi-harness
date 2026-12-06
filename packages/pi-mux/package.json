@@ -1,12 +1,13 @@
 {
-  "name": "@henryqw/pi-rex",
+  "name": "@henryqw/pi-mux",
   "version": "0.1.0",
-  "description": "Shared client for interacting with Rex from Node.js tools and Pi packages, and multiplexer mode selection between Rex and Herdr.",
+  "description": "Shared clients for the Herdr and Rex terminal multiplexers, checkout admission, path locks and the Herdr or Rex mode choice, for Node.js tools and Pi packages.",
   "keywords": [
     "pi-package",
     "pi",
-    "rex",
     "herdr",
+    "rex",
+    "multiplexer",
     "cli"
   ],
   "type": "module",
@@ -39,7 +40,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/HenryQW/pi-harness.git",
-    "directory": "packages/pi-rex"
+    "directory": "packages/pi-mux"
   },
   "bugs": {
     "url": "https://github.com/HenryQW/pi-harness/issues"

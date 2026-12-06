@@ -47,13 +47,13 @@ test("auto mode picks the innermost multiplexer and a forced mode needs its pane
 });
 
 test("the shared setting file forces the mode, and an invalid value falls back to auto with an issue", () => {
-	const agentDir = mkdtempSync(join(tmpdir(), "pi-rex-"));
+	const agentDir = mkdtempSync(join(tmpdir(), "pi-mux-"));
 	const env = { REX_BLOCK: "block:1", HERDR_PANE_ID: "p1" };
 	assert.deepEqual(resolveMultiplexer(env, agentDir), { mode: "herdr", setting: "auto", issues: [] });
-	mkdirSync(join(agentDir, "config", "pi-rex"), { recursive: true });
-	writeFileSync(join(agentDir, "config", "pi-rex", "config.json"), '{"multiplexer":"rex"}');
+	mkdirSync(join(agentDir, "config", "pi-mux"), { recursive: true });
+	writeFileSync(join(agentDir, "config", "pi-mux", "config.json"), '{"multiplexer":"rex"}');
 	assert.equal(resolveMultiplexer(env, agentDir).mode, "rex");
-	writeFileSync(join(agentDir, "config", "pi-rex", "config.json"), '{"multiplexer":"tmux"}');
+	writeFileSync(join(agentDir, "config", "pi-mux", "config.json"), '{"multiplexer":"tmux"}');
 	const invalid = resolveMultiplexer(env, agentDir);
 	assert.equal(invalid.mode, "herdr");
 	assert.equal(invalid.issues.length, 1);

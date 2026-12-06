@@ -9,14 +9,14 @@ import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { checkoutAdmission, withWorktreeLock } from "@henryqw/pi-herdr";
+import { checkoutAdmission, withWorktreeLock } from "@henryqw/pi-mux";
 import herdrDoneExtension from "../internal/done.ts";
 import { runLockedGit } from "../internal/locked-git.ts";
 import { CommandManager } from "../internal/commands.ts";
 import { CommandRemovalBlocked, readJob, recordNonDispatch, writePrivate, type JobSpec } from "../internal/command-state.ts";
 import { randomUUID } from "node:crypto";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { HerdrRequestError } from "@henryqw/pi-herdr";
+import { HerdrRequestError } from "@henryqw/pi-mux";
 
 type Command = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
 type ExecResult = { stdout: string; stderr: string; code: number; killed?: boolean };

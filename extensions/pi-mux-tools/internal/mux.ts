@@ -1,4 +1,4 @@
-import { currentRexBlock, resolveMultiplexer } from "@henryqw/pi-rex";
+import { currentRexBlock, resolveMultiplexer } from "@henryqw/pi-mux";
 
 /** Where this Pi process runs: a Herdr pane or a Rex block. Undefined outside both. */
 export type Place =
@@ -6,7 +6,7 @@ export type Place =
 	| { kind: "rex"; block: string };
 
 /**
- * Choose Herdr mode or Rex mode once, through the shared `multiplexer` setting of `@henryqw/pi-rex`.
+ * Choose Herdr mode or Rex mode once, through the shared `multiplexer` setting of `@henryqw/pi-mux`.
  * Herdr mode keeps its existing requirement: `HERDR_ENV=1` and a pane ID.
  */
 export function currentPlace(env: NodeJS.ProcessEnv = process.env): Place | undefined {

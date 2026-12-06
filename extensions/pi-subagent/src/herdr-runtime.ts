@@ -10,7 +10,7 @@ import {
 	herdrCommandFailure,
 	startPiAgent,
 	type HerdrClient,
-} from "@henryqw/pi-herdr";
+} from "@henryqw/pi-mux";
 import {
 	isCleanCommitted,
 	type AgentAllocationIntent,

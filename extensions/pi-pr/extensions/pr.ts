@@ -13,8 +13,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { type ConfigLoad, registerConfigReporting } from "@henryqw/pi-config-store";
-import { createHerdrClient } from "@henryqw/pi-herdr";
-import { createRexClient, currentRexBlock, inspectRexBlock, inspectRexSession, renameRexSession, resolveMultiplexer } from "@henryqw/pi-rex";
+import { createHerdrClient } from "@henryqw/pi-mux";
+import { createRexClient, currentRexBlock, inspectRexBlock, inspectRexSession, renameRexSession, resolveMultiplexer } from "@henryqw/pi-mux";
 import { spawnBounded, type Exec } from "@henryqw/pi-process";
 import { Type, type Static, type TObject, type TSchema, type TUnion } from "typebox";
 import { Check, Errors } from "typebox/value";
