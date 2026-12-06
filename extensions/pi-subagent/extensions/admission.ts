@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isProcessLeaseIdentity } from "../dist/process-lease.js";
+import { isProcessLeaseIdentity, type ProcessLeaseIdentity } from "../dist/process-lease.js";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import * as herdr from "@henryqw/pi-herdr";
 export { registerCheckoutAdmission } from "@henryqw/pi-herdr";
@@ -11,7 +11,7 @@ const JOURNAL = "subagent-direct-admission";
 const checkoutToolCanWrite = herdr.checkoutToolCanWrite ?? ((name: string, input: unknown, direct: (input: unknown) => boolean) =>
 	name === "delegate_task" ? direct(input) : !["read", "grep", "find", "ffgrep", "fffind", "ls", "codegraph_explore", "subagent_status", "codemode"].includes(name));
 type Record = { version: 1; sessionId: string; taskId: string; token: string; checkouts: string[]; state: "held" | "released";
-	proof?: "not-dispatched" | "unproved" | "stopped"; resources?: unknown[]; release?: "proved" | "user-unproved";
+	proof?: "not-dispatched" | "unproved" | "stopped"; resources?: unknown[]; release?: "proved" | "user-unproved" | "agent-scanned";
 	waiver?: { identity: string; evidence: string } };
 const owner = (record: Record) => JSON.stringify([JOURNAL, record.sessionId, record.taskId, record.token]);
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && !value.includes("\0");
@@ -23,9 +23,9 @@ const parse = (value: unknown): Record => {
 		|| new Set(record.checkouts).size !== record.checkouts.length
 		|| (record.resources !== undefined && !Array.isArray(record.resources))
 		|| (record.proof !== undefined && (!["not-dispatched", "unproved", "stopped"].includes(record.proof) || !Array.isArray(record.resources)))
-		|| (record.state === "released" ? !["proved", "user-unproved"].includes(record.release ?? "") : record.release !== undefined)
+		|| (record.state === "released" ? !["proved", "user-unproved", "agent-scanned"].includes(record.release ?? "") : record.release !== undefined)
 		|| (record.release === "proved" && !["not-dispatched", "stopped"].includes(record.proof ?? ""))
-		|| (record.release === "user-unproved" ? !text(record.waiver?.identity) || !text(record.waiver?.evidence) : record.waiver !== undefined)) throw new Error("Malformed direct admission journal entry.");
+		|| (record.release === "user-unproved" || record.release === "agent-scanned" ? !text(record.waiver?.identity) || !text(record.waiver?.evidence) : record.waiver !== undefined)) throw new Error("Malformed direct admission journal entry.");
 	return record;
 };
 const sameSet = (a: Record, b: Record) => a.checkouts.length === b.checkouts.length && a.checkouts.every((path, index) => path === b.checkouts[index]);
@@ -89,6 +89,21 @@ const hasProof = (record: Record, entries: readonly SessionEntry[]) => {
 		return tabs.some((tab) => same(tab, entry.data, tabFields));
 	});
 };
+
+/** Every saved process lease of a reservation, or undefined when any saved resource has no exact lease. */
+export function savedLeases(record: { resources?: unknown[] }): { leasePath: string; leaseIdentity: ProcessLeaseIdentity }[] | undefined {
+	const leases = new Map<string, { leasePath: string; leaseIdentity: ProcessLeaseIdentity }>();
+	const add = (value: any) => {
+		if (!value || !text(value.leasePath) || !isAbsolute(value.leasePath) || normalize(value.leasePath) !== value.leasePath || !isProcessLeaseIdentity(value.leaseIdentity)) return false;
+		const saved = leases.get(value.leasePath);
+		if (saved && !isDeepStrictEqual(saved.leaseIdentity, value.leaseIdentity)) return false;
+		leases.set(value.leasePath, { leasePath: value.leasePath, leaseIdentity: value.leaseIdentity });
+		return true;
+	};
+	const complete = (record.resources ?? []).every((resource: any) => resource?.kind === "continuation-sources"
+		? Array.isArray(resource.sources) && resource.sources.length > 0 && resource.sources.every(add) : add(resource));
+	return complete ? [...leases.values()] : undefined;
+}
 
 const identity = (record: Record) => `${record.sessionId}/${record.taskId}/${record.token}`;
 const evidence = (record: Record, entries: readonly SessionEntry[]) => {
@@ -228,12 +243,13 @@ export function registerDirectAdmission(pi: ExtensionAPI, canWrite: (input: unkn
 			claims.add(key); // Claim before the first dialog, not after confirmation.
 			return {
 				close: () => { claims.delete(key); },
-				release(kind: "proved" | "user-unproved", typedIdentity?: string) {
+				/** `agent-scanned`: Main proved that every saved process lease is empty; the receipt keeps the reviewed evidence. */
+				release(kind: "proved" | "user-unproved" | "agent-scanned", typedIdentity?: string) {
 					requireReady();
 					if (!claims.has(key) || !valid()) throw new Error("Direct recovery scope or evidence changed; protection retained.");
 					if (kind === "proved" && !hasProof(reviewed, ctx.sessionManager.getEntries())) throw new Error("Worker termination is unproved; protection retained.");
-					if (kind === "user-unproved" && typedIdentity !== identity(reviewed)) throw new Error("Exact typed reservation identity is required; protection retained.");
-					save({ ...reviewed, state: "released", release: kind, ...(kind === "user-unproved"
+					if (kind !== "proved" && typedIdentity !== identity(reviewed)) throw new Error("Exact typed reservation identity is required; protection retained.");
+					save({ ...reviewed, state: "released", release: kind, ...(kind !== "proved"
 						? { waiver: { identity: typedIdentity!, evidence: savedEvidence } } : {}) });
 					admission.complete(key);
 				},

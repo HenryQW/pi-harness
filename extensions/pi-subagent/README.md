@@ -22,7 +22,7 @@ Print and JSON sessions receive the direct result in the tool call. Saved intera
 
 Direct workers share 4,096 bytes of inline answer text per request. A short answer appears once. The result links to a private file for each oversized answer. A chain passes the complete answer to its next worker. A dependent receives a verified file reference when its prerequisite excerpt is incomplete.
 
-Use the `scout`, `reviewer`, `implementer`, `planner`, or `oracle` role. Main can cancel an owned workflow with `mode: "cancel"` and its exact `id`.
+Use the `scout`, `reviewer`, `implementer`, `planner`, or `oracle` role. Main can cancel an owned workflow with `mode: "cancel"` and its exact `id`. After a restart, the same call stops a recovered writer by its saved process leases and releases its checkout reservation.
 
 The [delegation measurements](./docs/measurement.md) compare parent results and report live worker usage.
 
