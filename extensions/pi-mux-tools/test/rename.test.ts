@@ -186,6 +186,26 @@ test("a pane ID without Herdr mode only persists the Pi title", async () => {
 	});
 });
 
+test("main-tab rejects forced Rex mode before inherited Herdr variables reach the Herdr workflow", async () => {
+	await withAgentDir(async (dir) => {
+		await mkdir(join(dir, "config", "pi-rex"), { recursive: true });
+		await writeFile(join(dir, "config", "pi-rex", "config.json"), JSON.stringify({ multiplexer: "rex" }));
+		const previousBlock = process.env.REX_BLOCK;
+		process.env.HERDR_ENV = "1";
+		process.env.HERDR_PANE_ID = "pane-1";
+		process.env.REX_BLOCK = "block:here";
+		try {
+			const app = harness({ sessionName: "saved" });
+			await app.commands.get("main-tab")!("", app.ctx);
+			assert.match(app.notifications.at(-1) ?? "", /Rex mode does not support it/);
+			assert.deepEqual(app.execCalls, []);
+		} finally {
+			if (previousBlock === undefined) delete process.env.REX_BLOCK;
+			else process.env.REX_BLOCK = previousBlock;
+		}
+	});
+});
+
 test("automatic rename ignores non-user text, starts once without blocking, and caps model input", async () => {
 	await withAgentDir(async () => {
 		let resolveCompletion!: (value: any) => void;

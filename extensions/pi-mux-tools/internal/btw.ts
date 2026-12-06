@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerConfigReporting } from "@henryqw/pi-config-store";
 import { createHerdrClient, hasHerdrErrorCode, startPiAgent } from "@henryqw/pi-herdr";
-import { closeRexBlock, createRexClient, focusRexBlock, inspectRexBlock, rexSplit } from "@henryqw/pi-rex";
+import { closeRexBlock, createRexClient, focusRexBlock, inspectRexBlock, isRexRejection, rexSplit } from "@henryqw/pi-rex";
 import { currentPlace } from "./mux.ts";
 import { registerModelTask, registerTaskModelsConfigReporting, type ModelTask, type ResolvedTaskRoute } from "@henryqw/pi-task-models";
 import {
@@ -667,9 +667,16 @@ export async function registerBtwExtension(
 							command: ["pi", ...buildAgentStartArgs(launchOptions)],
 						}, { timeout: 10_000 })).blockId;
 					} catch (error) {
-						await store.remove(payloadPath);
 						const message = error instanceof Error ? error.message : String(error);
-						ctx.ui.notify(`/btw failed: ${message.slice(0, 500)}`, "error");
+						// The split starts Pi, so only a refused split or a failed inspect proves the payload is unused.
+						if (!rexSession || isRexRejection(error)) {
+							await store.remove(payloadPath);
+							ctx.ui.notify(`/btw failed: ${message.slice(0, 500)}`, "error");
+						} else {
+							// The stale-context sweep removes the payload if no side pane claims it.
+							ensurePolling();
+							ctx.ui.notify(`/btw could not confirm the side pane; context is kept for it: ${message.slice(0, 500)}`, "warning");
+						}
 						return;
 					}
 					if (launchGeneration !== sessionGeneration) {

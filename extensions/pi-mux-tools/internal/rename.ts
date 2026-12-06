@@ -400,9 +400,14 @@ export default function herdrRenameExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("main-tab", {
 		description: "Select this main tab and copy its existing label to the workspace",
 		handler: async (_args, ctx) => {
+			// Check the resolved mode first: a forced Rex mode can still inherit Herdr variables.
+			if (currentPlace()?.kind === "rex") {
+				ctx.ui.notify(herdrOnly("/main-tab"), "warning");
+				return;
+			}
 			const paneId = process.env.HERDR_PANE_ID;
 			if (process.env.HERDR_ENV !== "1" || !paneId) {
-				ctx.ui.notify(currentPlace()?.kind === "rex" ? herdrOnly("/main-tab") : "/main-tab requires a Herdr pane.", "warning");
+				ctx.ui.notify("/main-tab requires a Herdr pane.", "warning");
 				return;
 			}
 			clearWidget(ctx);

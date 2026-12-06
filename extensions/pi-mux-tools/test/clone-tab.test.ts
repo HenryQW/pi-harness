@@ -309,6 +309,23 @@ test("/clone-tab in a Rex pane starts Pi on the clone in a new Rex window of the
 	}
 });
 
+test("/clone-tab in a Rex pane retains the clone when the Rex launch outcome is unknown", async () => {
+	const data = await fixture();
+	try {
+		await withRexBlock("block:here", async () => {
+			const app = harness(data.manager, data.cwd, (args) => {
+				if (args[0] === "block") return success({ session_id: "session:s", block: { block_id: "block:here", window_id: "window:w" } });
+				return { code: 1, stdout: "", stderr: "", killed: true };
+			});
+			const before = await readdir(data.sessionDir);
+			await assert.rejects(app.command("", app.ctx), /could not be confirmed in Rex; retained session .*rex run failed: killed/);
+			assert.equal((await readdir(data.sessionDir)).length, before.length + 1);
+		});
+	} finally {
+		await rm(data.root, { recursive: true, force: true });
+	}
+});
+
 test("/clone-tab in a Rex pane removes the clone when Rex cannot open the window", async () => {
 	const data = await fixture();
 	try {

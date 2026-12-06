@@ -27,7 +27,7 @@ import {
 } from "./worktree.ts";
 
 import { selectWorktreeSource, verifyCheckout } from "./repository.ts";
-import { createRexClient, inspectRexBlock, rexNewWindow } from "@henryqw/pi-rex";
+import { createRexClient, inspectRexBlock, isRexRejection, rexNewWindow } from "@henryqw/pi-rex";
 import { currentPlace, herdrOnly } from "./mux.ts";
 
 type SourceSession = {
@@ -140,13 +140,21 @@ export default function herdrCloneExtension(pi: ExtensionAPI): void {
 			const place = currentPlace();
 			if (place?.kind === "rex") {
 				const cloneFile = await createBranchedClone(ctx, await resolveSession(ctx), ctx.cwd);
+				let sessionId: string;
+				try {
+					({ sessionId } = await inspectRexBlock(rex, place.block, { cwd: ctx.cwd }));
+				} catch (error) {
+					return await discardCloneOrAggregate(cloneFile, error instanceof Error ? error : new Error(String(error)));
+				}
 				let window: { windowId: string; blockId: string };
 				try {
-					const { sessionId } = await inspectRexBlock(rex, place.block, { cwd: ctx.cwd });
 					// Rex starts Pi directly in the new window, so no shell-readiness probe is needed.
 					window = await rexNewWindow(rex, { session: sessionId, cwd: ctx.cwd, focus: true, command: ["pi", "--session", cloneFile] }, { cwd: ctx.cwd });
 				} catch (error) {
-					return await discardCloneOrAggregate(cloneFile, error instanceof Error ? error : new Error(String(error)));
+					const failure = error instanceof Error ? error : new Error(String(error));
+					// Rex starts Pi as part of window creation: keep the clone unless Rex refused the command.
+					if (isRexRejection(error)) return await discardCloneOrAggregate(cloneFile, failure);
+					throw new Error(`Clone launch could not be confirmed in Rex; retained session ${cloneFile}: ${failure.message}`, { cause: failure });
 				}
 				ctx.ui.notify(`Cloned current conversation into Rex window ${window.windowId} (block ${window.blockId}).`, "info");
 				return;

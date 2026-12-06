@@ -1838,6 +1838,21 @@ test("parent command in a Rex pane removes the payload when the split fails", as
 	});
 });
 
+test("parent command in a Rex pane keeps the payload when the split outcome is unknown", async () => {
+	await withParentEnvironment(async () => {
+		await withRexBlock("block:parent", async () => {
+			const store = new FakeStore();
+			const harness = await createHarness(store, async (command, args) => args[0] === "split"
+				? { code: 1, stdout: "", stderr: "", killed: true }
+				: await rexExec(command, args));
+			const ctx = createCommandContext();
+			await harness.commands.get("btw")?.handler("question", ctx);
+			harness.cleanup();
+			assert.deepEqual(store.removed, []);
+		});
+	});
+});
+
 test("child merge in a Rex pane refocuses the parent block and closes its own block", async () => {
 	await withChildEnvironment("/tmp/pi-herdr-btw-test/launch-123/payload.json", async () => {
 		await withRexBlock("block:child", async () => {

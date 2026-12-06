@@ -39,7 +39,7 @@ export function createRexClient<Options>(execute: RexExecutor<Options>, env: Env
 	};
 	const run = async (args: readonly string[], options: Options): Promise<string> => {
 		const result = await exec(args, options);
-		if (result.code !== 0 || result.killed) throw new Error(rexCommandFailure(args, result));
+		if (result.code !== 0 || result.killed) throw new RexCommandError(args, result);
 		return result.stdout;
 	};
 	return {
@@ -64,6 +64,21 @@ const COMMAND_GROUPS = new Set(["block", "window", "session", "hosts", "client",
 function rexCommandName(args: readonly string[]): string {
 	const [first, second] = args;
 	return ["rex", first, ...(first && COMMAND_GROUPS.has(first) && second ? [second] : [])].filter(Boolean).join(" ");
+}
+
+/** A Rex command that exited non-zero or was killed. `result` holds its exit status. */
+export class RexCommandError extends Error {
+	constructor(readonly args: readonly string[], readonly result: RexExecResult) {
+		super(rexCommandFailure(args, result));
+	}
+}
+
+/**
+ * True only when Rex answered and refused the command: a non-zero exit that was not killed.
+ * A timeout, a kill or an unreadable reply does not prove that the command did not run.
+ */
+export function isRexRejection(error: unknown): boolean {
+	return error instanceof RexCommandError && !error.result.killed;
 }
 
 export function rexCommandFailure(args: readonly string[], result: RexExecResult): string {
