@@ -61,14 +61,11 @@ const plain = (text: string) => text.replace(/\x1b\]8;;.*?\x1b\\/g, "");
 const widgetLine = (text: string): string[] => [text];
 const routeRunId = "11111111-1111-4111-8111-111111111111";
 const routingWidgetLine = widgetLine("⠋ Checking pull request…");
-const inheritedHerdrEnvironment = {
-	HERDR_ENV: process.env.HERDR_ENV,
-	HERDR_WORKSPACE_ID: process.env.HERDR_WORKSPACE_ID,
-};
+const multiplexerVariables = ["HERDR_ENV", "HERDR_WORKSPACE_ID", "HERDR_PANE_ID", "REX_BLOCK", "REX_BIN_DIR"] as const;
+const inheritedHerdrEnvironment = Object.fromEntries(multiplexerVariables.map((key) => [key, process.env[key]]));
 
 before(() => {
-	delete process.env.HERDR_ENV;
-	delete process.env.HERDR_WORKSPACE_ID;
+	for (const key of multiplexerVariables) delete process.env[key];
 });
 
 after(() => {
@@ -3130,6 +3127,43 @@ test("normalizes the Herdr workspace label after a create workflow settles", asy
 			await app.shutdown(ctx);
 		}
 	});
+});
+
+test("renames the Rex session that holds this pane after a create workflow settles", async () => {
+	process.env.REX_BLOCK = "block:b";
+	try {
+		let loads = 0;
+		const app = harness({
+			async load() {
+				loads += 1;
+				return loads === 1 ? noPullRequest(1) : currentPullRequest();
+			},
+			async commandHandler() {
+				return "create";
+			},
+			async exec(_command, args) {
+				if (args[0] === "block") return execResult(JSON.stringify({ session_id: "session:s", block: { block_id: "block:b", window_id: "window:w" } }));
+				if (args[1] === "inspect") return execResult(JSON.stringify({ session_id: "session:s", label: "#7 • Feature · PR #7", windows: [] }));
+				return execResult();
+			},
+		});
+		const ctx = app.context();
+		try {
+			await app.start(ctx);
+			await app.command().handler("", ctx as ExtensionCommandContext);
+			await app.settle(ctx);
+			assert.deepEqual(app.execCalls.map(({ command, args }) => [command, ...args]), [
+				["rex", "block", "inspect", "block:b", "--json"],
+				["rex", "session", "inspect", "session:s", "--json"],
+				["rex", "session", "rename", "session:s", "#42 • Feature"],
+			]);
+			assert.deepEqual(app.notifications, []);
+		} finally {
+			await app.shutdown(ctx);
+		}
+	} finally {
+		delete process.env.REX_BLOCK;
+	}
 });
 
 test("keeps one Herdr rename pending through delayed PR discovery", async () => {

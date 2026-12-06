@@ -225,6 +225,9 @@ importers:
       '@henryqw/pi-process':
         specifier: ^0.3.0
         version: link:../../packages/pi-process
+      '@henryqw/pi-rex':
+        specifier: ^0.1.0
+        version: link:../../packages/pi-rex
       proper-lockfile:
         specifier: ^4.1.2
         version: 4.1.2
@@ -354,6 +357,12 @@ importers:
   packages/pi-herdr: {}
 
   packages/pi-process: {}
+
+  packages/pi-rex:
+    dependencies:
+      '@henryqw/pi-config-store':
+        specifier: ^4.3.0
+        version: link:../pi-config-store
 
   website:
     devDependencies:
