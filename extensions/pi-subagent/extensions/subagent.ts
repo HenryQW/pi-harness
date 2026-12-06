@@ -1039,6 +1039,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 								if (reason === "exited") nativeCompletedTurns.set(key, session);
 							},
 							task: `${task}${entry.delegation.verification ? `\n\nAcceptance criteria: ${entry.delegation.verification.criteria}` : ""}${selected ? `\n\nExplicit selected repository map: ${JSON.stringify(workflow.repositories)}. Do not modify other repositories or workspace-root files.` : ""}\n\nFinal answer budget: ${answerBytes} bytes; put conclusions first.`, answerBytes,
+							// The saved PID and spawn time let Main signal only this worker after a restart.
+							onSpawn: (session, pid) => releaseAdmission?.effect({ kind: "native-process", entryId: turnId, leasePath: session.leasePath, pid, spawnedAt: Date.now() }),
 							onSession: (session) => {
 								if (!current()) throw new Error("Launching session changed before native start.");
 								// spawnLease: the worker held this lease from spawn, so Main may prove its exit by lease scans after a restart.
@@ -1205,9 +1207,9 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 				return `Saved proof accepted; reservation ${reservation} released. Files, commits and session evidence preserved. Inspect changes in ${record.checkouts.join(", ")} before new work.`;
 			}
 			const leases = agentLeases(record);
-			if (!leases) throw new Error(`Reservation ${reservation} has saved worker resources that Main cannot check: only native workers launched with their lease held from spawn qualify. Protection retained. Ask the user to open /subagent, select the workflow, and choose "Review recovered checkout protection".`);
+			if (!leases) throw new Error(`Reservation ${reservation} has saved worker resources that Main cannot check: only native workers with a lease held from spawn and a saved PID qualify. Protection retained. Ask the user to open /subagent, select the workflow, and choose "Review recovered checkout protection".`);
 			const stopped: number[] = [];
-			for (const { leasePath, leaseIdentity, sessionFile } of leases) {
+			for (const { leasePath, leaseIdentity, pid: workerPid, spawnedAt } of leases) {
 				const scan = async (pid?: number) => {
 					if (!current()) throw new Error("Session or branch changed during recovered release; protection retained.");
 					await processLeaseIdentity(leasePath, leaseIdentity);
@@ -1215,11 +1217,15 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 					await processLeaseIdentity(leasePath, leaseIdentity);
 					return holders;
 				};
-				// Signal only the saved worker: a detached group leader whose command names its exact session file.
+				// Signal only the saved worker: the saved PID, still leading its own process group, started when Main spawned it.
+				// The process title hides argv, and an acceptance check witness also leads a group, so neither identifies a worker.
 				const isWorker = async (pid: number) => {
-					const result = await pi.exec("ps", ["-ww", "-o", "pgid=,command=", "-p", String(pid)], { cwd: ctx.cwd, timeout: 3_000 });
-					const match = result.code === 0 ? /^\s*(\d+)\s+(.*)$/s.exec(result.stdout.trim()) : null;
-					return match !== null && Number(match[1]) === pid && match[2]!.includes(` --session ${sessionFile}`);
+					if (pid !== workerPid) return false;
+					const result = await pi.exec("ps", ["-o", "pgid=,etime=", "-p", String(pid)], { cwd: ctx.cwd, timeout: 3_000 });
+					const match = result.code === 0 ? /^\s*(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$/.exec(result.stdout) : null;
+					if (!match || Number(match[1]) !== pid) return false;
+					const elapsed = ((Number(match[2] ?? 0) * 24 + Number(match[3] ?? 0)) * 60 + Number(match[4])) * 60 + Number(match[5]);
+					return Math.abs(Date.now() - elapsed * 1_000 - spawnedAt) <= 3_000;
 				};
 				let holders = await scan();
 				for (const [signal, delay] of [["SIGTERM", 1_000], ["SIGKILL", 250]] as const) {

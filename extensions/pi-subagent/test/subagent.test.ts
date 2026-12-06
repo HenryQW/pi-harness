@@ -541,7 +541,7 @@ async function nativeEnvironment(run: (agentDir: string) => Promise<void>) {
 	try {
 		await environment(async (agentDir) => {
 			await writeWorkerRole(agentDir);
-			await writeFile(process.argv[1]!, `import { appendFileSync, writeFileSync } from "node:fs";
+			await writeFile(process.argv[1]!, `import { appendFileSync, fstatSync, writeFileSync } from "node:fs";
 import { corrected, dependentAnswer } from ${JSON.stringify(new URL("./fixtures/prerequisite-answers.ts", import.meta.url).href)};
 const args = process.argv.slice(2);
 const file = args[args.indexOf("--session") + 1];
@@ -554,7 +554,7 @@ if (prompt.startsWith("Task: establish preliminary")) answer = JSON.stringify({o
 if (prompt.startsWith("Task: report multiplier")) answer = JSON.stringify({outcome:"succeeded",answer:"2"});
 if (prompt.startsWith("Task: calculate final")) answer = JSON.stringify({outcome:"succeeded",answer:dependentAnswer(prompt)});
 if (prompt.includes("Declared access: write")) answer = prompt.includes("bad-completion") ? "not JSON" : JSON.stringify({ outcome: prompt.includes("failed-completion") ? "failed" : prompt.includes("blocked-completion") ? "blocked" : "succeeded", answer: prompt.includes("null-in-answer") ? "result" + String.fromCharCode(0) : "writer done" });
-if (prompt.includes("write-checkout")) writeFileSync("owned.txt", "changed");
+if (prompt.includes("write-checkout")) { writeFileSync("owned.txt", "changed"); writeFileSync(file + ".lease-fd", String(fstatSync(3, { bigint: true }).ino)); }
 if (prompt.includes("correct-marker") && prompt.includes("Correct the definite acceptance failure") && prompt.includes("marker missing")) writeFileSync("marker.txt", "corrected");
 if (prompt.includes("show-events")) {
  console.log(JSON.stringify({ type: "message_update", usage: { input: 1200, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 1240, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }));
@@ -647,6 +647,12 @@ test("native writers hold competing admission, run serially, report changes, and
 		const saved = app.sessionEntries.findIndex(({ customType }) => customType === "subagent-direct-native");
 		assert.ok(intent >= 0 && intent < saved, "writer intent is recorded before launch");
 		await waitFor(() => app.sentMessages.length === 1);
+		// Main's own release after a restart depends on the lease held from spawn and the saved worker PID.
+		const resources = app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1)!.data.resources;
+		const first = resources.find((item: any) => item.kind === "native-intent");
+		assert.equal(first.spawnLease, true);
+		assert.ok(resources.some((item: any) => item.kind === "native-process" && item.entryId === first.entryId && item.leasePath === first.leasePath && Number.isSafeInteger(item.pid) && Number.isSafeInteger(item.spawnedAt)));
+		assert.equal(await readFile(`${first.sessionFile}.lease-fd`, "utf8"), first.leaseIdentity.inode, "the worker holds its lease on descriptor 3 from spawn");
 		const result = app.sentMessages[0]!.message.details;
 		assert.deepEqual(result.entries.map((entry: any) => entry.status), ["succeeded", "succeeded"]);
 		assert.deepEqual(result.entries[0].checkout.report.paths, [{ path: "owned.txt" }]);
@@ -1301,7 +1307,7 @@ test("native acceptance runs real checks and retains distinct correction evidenc
 		assert.notEqual(result.details.sessions[0].sessionFile, result.details.sessions[1].sessionFile);
 		const journals = app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission");
 		assert.equal(journals.at(-1).data.release, "proved");
-		assert.deepEqual(journals.at(-1).data.resources.map((resource: any) => resource.entryId), result.details.sessions.map((session: any) => session.entryId));
+		assert.deepEqual(journals.at(-1).data.resources.filter((resource: any) => resource.kind === "native-intent").map((resource: any) => resource.entryId), result.details.sessions.map((session: any) => session.entryId));
 		await app.handlers.get("session_start")!({}, app.ctx);
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined);
 		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });

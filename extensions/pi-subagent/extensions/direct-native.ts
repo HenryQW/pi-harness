@@ -22,6 +22,7 @@ export async function runNativeDirect(input: {
 	write: boolean;
 	requireSuccess: boolean;
 	onProcessEnd: (reason: "not-started" | "exited") => void;
+	onSpawn?: (session: NativeSession, pid: number) => void;
 	prepare: () => Promise<PreparedRoleLaunch>;
 	source?: NativeSession;
 	onSession: (session: NativeSession) => void;
@@ -37,7 +38,7 @@ export async function runNativeDirect(input: {
 	let session!: NativeSession;
 	let prompt = "";
 	try {
-		const result = await input.executor.run({ signal: input.signal, retryReadOnlySpawn: !input.write, onProcessEnd: (reason) => { closeDescriptor(); input.onProcessEnd(reason); }, onTokens: input.onTokens, onActivity: input.onActivity, prepare: async () => {
+		const result = await input.executor.run({ signal: input.signal, retryReadOnlySpawn: !input.write, onProcessEnd: (reason) => { closeDescriptor(); input.onProcessEnd(reason); }, onSpawn: (pid) => input.onSpawn?.(session, pid), onTokens: input.onTokens, onActivity: input.onActivity, prepare: async () => {
 			const prepared = await input.prepare();
 			input.signal.throwIfAborted();
 			const directory = input.source ? dirname(input.source.sessionFile) : await mkdtemp(join(tmpdir(), "pi-subagent-native-"));

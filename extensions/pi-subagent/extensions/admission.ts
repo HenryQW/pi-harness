@@ -39,11 +39,13 @@ const hasProof = (record: Record, entries: readonly SessionEntry[]) => {
 	if (!resources) return false;
 	if (record.proof === "not-dispatched") return !resources.length && !resourceEntries(record, entries).length;
 	if (record.proof !== "stopped" || !resources.length) return false;
-	if (resources.every((resource) => resource?.kind === "native-intent")) {
+	if (resources.every((resource) => resource?.kind === "native-intent" || resource?.kind === "native-process")) {
 		const keys = new Set<string>();
 		const saved = resourceEntries(record, entries);
-		if (saved.length !== resources.length) return false;
-		return resources.every((resource) => {
+		// A native-process resource only adds the PID of a saved native intent.
+		const intents = resources.filter((resource) => resource.kind === "native-intent");
+		if (saved.length !== intents.length || !resources.every((resource) => resource.kind === "native-intent" || nativeProcess(resource, intents))) return false;
+		return intents.every((resource) => {
 			if (!["entryId", "sessionFile", "leasePath", "turn", "cwd", "role"].every((key) => text(resource[key]))
 				|| !isProcessLeaseIdentity(resource.leaseIdentity)
 				|| !["sessionFile", "leasePath", "cwd"].every((key) => isAbsolute(resource[key]) && normalize(resource[key]) === resource[key])
@@ -90,14 +92,24 @@ const hasProof = (record: Record, entries: readonly SessionEntry[]) => {
 	});
 };
 
-/** Worker leases that Main may scan to prove termination after a restart. Only native workers that held their lease
- * from spawn qualify; any other saved resource (legacy tab, allocation, continuation) returns undefined. */
-export function agentLeases(record: { resources?: unknown[] }): { leasePath: string; leaseIdentity: ProcessLeaseIdentity; sessionFile: string }[] | undefined {
-	const resources = record.resources ?? [];
-	const valid = resources.length > 0 && resources.every((resource: any) => resource?.kind === "native-intent" && resource.spawnLease === true
-		&& ["leasePath", "sessionFile"].every((key) => text(resource[key]) && isAbsolute(resource[key]) && normalize(resource[key]) === resource[key])
-		&& isProcessLeaseIdentity(resource.leaseIdentity));
-	return valid ? resources.map(({ leasePath, leaseIdentity, sessionFile }: any) => ({ leasePath, leaseIdentity, sessionFile })) : undefined;
+const nativeProcess = (resource: any, intents: any[]) => Number.isSafeInteger(resource.pid) && resource.pid > 1 && Number.isSafeInteger(resource.spawnedAt)
+	&& intents.filter((intent) => intent.entryId === resource.entryId && intent.leasePath === resource.leasePath).length === 1;
+
+/** Worker processes that Main may stop and prove absent after a restart. Each native worker must have held its lease
+ * from spawn and have a saved PID; any other saved resource (legacy tab, allocation, continuation) returns undefined. */
+export function agentLeases(record: { resources?: unknown[] }): { leasePath: string; leaseIdentity: ProcessLeaseIdentity; pid: number; spawnedAt: number }[] | undefined {
+	const resources = (record.resources ?? []) as any[];
+	const intents = resources.filter((resource) => resource?.kind === "native-intent");
+	const processes = resources.filter((resource) => resource?.kind === "native-process");
+	const valid = intents.length > 0 && intents.length + processes.length === resources.length
+		&& intents.every((resource) => resource.spawnLease === true && text(resource.leasePath) && isAbsolute(resource.leasePath)
+			&& normalize(resource.leasePath) === resource.leasePath && isProcessLeaseIdentity(resource.leaseIdentity)
+			&& processes.filter((item) => item.entryId === resource.entryId && item.leasePath === resource.leasePath).length === 1)
+		&& processes.every((resource) => nativeProcess(resource, intents));
+	return valid ? intents.map((intent) => {
+		const saved = processes.find((item) => item.entryId === intent.entryId && item.leasePath === intent.leasePath)!;
+		return { leasePath: intent.leasePath, leaseIdentity: intent.leaseIdentity, pid: saved.pid, spawnedAt: saved.spawnedAt };
+	}) : undefined;
 }
 
 const identity = (record: Record) => `${record.sessionId}/${record.taskId}/${record.token}`;

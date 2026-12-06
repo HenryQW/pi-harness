@@ -90,6 +90,8 @@ export interface EphemeralSubagentRunInput {
 	retryReadOnlySpawn?: boolean;
 	/** Distinguish confirmed absence before spawn from an observed process exit. */
 	onProcessEnd?: (reason: "not-started" | "exited") => void;
+	/** Receives the worker PID right after spawn. A throw stops the worker. */
+	onSpawn?: (pid: number) => void;
 	prepare: () => Promise<{ launch: PiLaunch; task: string; cwd: string; leaseFd?: number }>;
 }
 
@@ -193,6 +195,9 @@ function validateRunInput(value: unknown): EphemeralSubagentRunInput {
 	}
 	if (input.onProcessEnd !== undefined && typeof input.onProcessEnd !== "function") {
 		throw new TypeError("run.onProcessEnd must be a function.");
+	}
+	if (input.onSpawn !== undefined && typeof input.onSpawn !== "function") {
+		throw new TypeError("run.onSpawn must be a function.");
 	}
 	return value as EphemeralSubagentRunInput;
 }
@@ -671,12 +676,15 @@ async function runPiAttempt(
 			}
 		};
 
-		const failCallback = (name: "onUpdate" | "onTokens" | "onActivity" | "onProcessEnd", cause: unknown) => {
+		const failCallback = (name: "onUpdate" | "onTokens" | "onActivity" | "onProcessEnd" | "onSpawn", cause: unknown) => {
 			if (callbackFailure) return;
 			callbackFailure = new EphemeralSubagentError("callback", `Subagent ${name} callback failed.`, cause);
 			signalCallbackFailure();
 			stop(true);
 		};
+		if (child.pid !== undefined && input.onSpawn) {
+			try { input.onSpawn(child.pid); } catch (cause) { failCallback("onSpawn", cause); }
+		}
 
 		let activityQueue: Promise<void> = Promise.resolve();
 
