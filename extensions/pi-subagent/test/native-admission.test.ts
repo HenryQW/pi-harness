@@ -387,12 +387,18 @@ test("native release failure, stale scope, and overlapping reservations keep the
 
 test("native uncertain recovery requires typed human waiver and retains the warning after reload", async (t) => {
 	const h = await native(t);
-	const record = { ...savedHold(h), proof: "unproved", resources: [{ kind: "allocation-intent", name: "unknown" }] };
+	const record = { ...savedHold(h, "direct-95349acd-b726-4580-9ec1-e98e6beda9a8"), proof: "unproved", resources: [{ kind: "allocation-intent", name: "unknown" }] };
 	h.api.appendEntry("subagent-direct-admission", record);
 	h.manager.appendLabelChange(h.manager.getLeafId()!, "reviewed reservation");
 	h.api.appendEntry("subagent-direct-tab", { taskId: record.taskId, name: "unknown allocation" });
 	await h.session.reload();
-	await reviewRecovery(h, record.taskId, { override: true, input: async () => "wrong-token" });
+	const cancel = h.session.extensionRunner.getToolDefinition("delegate_task")!;
+	await assert.rejects(cancel.execute("cancel", { mode: "cancel", id: record.taskId }, undefined, undefined, h.ctx as never),
+		/Review recovered checkout protection/, "cancel must name the recovery action that exists for a recovered reservation");
+	const wrong = await reviewRecovery(h, record.taskId, { override: true, input: async () => "wrong-token" });
+	const release = wrong.dialogs.find((title) => title.includes("A worker may still change ANY listed checkout"))!;
+	assert.ok(release, "the release choice must be offered");
+	assert.ok(!release.includes("allocation-intent"), "saved evidence must stay out of the selection title so the release choice stays visible");
 	assert.equal((await h.call("wrong-confirmation"))?.block, true);
 	const report = await reviewRecovery(h, record.taskId, { override: true });
 	assert.ok(report.reports.some((text) => text.includes("worker termination remains unproved")));

@@ -129,6 +129,15 @@ export async function assertSettledDirectSession(sessionFile: string, turn: stri
 	}
 }
 
+/** A write-access worker ended its turn normally and reported that it did not succeed. */
+export class DirectReportedOutcomeError extends Error {
+	readonly outcome: "failed" | "blocked";
+	constructor(outcome: "failed" | "blocked", answer: string) {
+		super(`Direct task reported ${outcome}: ${answer}`);
+		this.outcome = outcome;
+	}
+}
+
 export function exactDirectAnswer(jsonl: string, prompt: string, requireSuccess = false): string {
 	const final = exactFinalTurn(jsonl, prompt);
 	if (!final || final.stopReason !== "stop" || !Array.isArray(final.content)) {
@@ -148,7 +157,7 @@ export function exactDirectAnswer(jsonl: string, prompt: string, requireSuccess 
 		|| typeof completion.answer !== "string" || !completion.answer.trim()) {
 		throw new Error("Pi write-access completion must have a valid outcome and a non-empty answer.");
 	}
-	if (completion.outcome !== "succeeded") throw new Error(`Direct task reported ${completion.outcome}: ${completion.answer}`);
+	if (completion.outcome !== "succeeded") throw new DirectReportedOutcomeError(completion.outcome as "failed" | "blocked", completion.answer);
 	return completion.answer;
 }
 

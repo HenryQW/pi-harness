@@ -17,7 +17,7 @@ import { MODEL_CLASS_GUIDANCE } from "./model-class-policy.ts";
 import { compactCost, compactTokens, ENTRY_STATUS_PRESENTATION, formatWorkflowResult, workerOutputForMain, type BackgroundWorkflowTransportDetails, type WorkflowTransportEntry } from "./result-transport.ts";
 import { checkoutNote, DelegateTaskParameters, identifyWorkflowEntries, isDependencyGraph, parseDelegateTask, parseWorkflow, runDependencyGraph, runForegroundWorkflow, snapshotCheckout, writesCheckout, type CheckoutSnapshot, type ParsedWorkflow, type WorkflowEntry } from "./workflow.ts";
 import { workspaceNeedsCollection } from "../dist/collection.js";
-import { assertSettledDirectSession, createDirectHerdr, directTaskReader, type DirectAllocation, type DirectHandle, type DirectTab, type DirectToolActivity } from "../dist/direct-herdr.js";
+import { assertSettledDirectSession, createDirectHerdr, DirectReportedOutcomeError, directTaskReader, type DirectAllocation, type DirectHandle, type DirectTab, type DirectToolActivity } from "../dist/direct-herdr.js";
 import { isProcessLeaseIdentity, processLeaseIdentity, scanProcessLease } from "../dist/process-lease.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runNativeDirect, type NativeSession } from "./direct-native.ts";
@@ -28,6 +28,8 @@ const WIDGET_KEY = "subagent-status";
 const WIDGET_INTERVAL_MS = 1_000;
 const MAX_WIDGET_ITEMS = 8;
 const MAX_WIDGET_LINES = 6;
+// Tools that cannot change files; a Role limited to these, without extensions or MCP servers, cannot write.
+const READ_ONLY_ROLE_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls", "git_read", "fffind", "ffgrep", "codegraph_explore"]);
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 type WidgetStatus = "working" | "success" | "failure";
@@ -523,7 +525,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			const owned = () => current() && !directTasks.has(task.id);
 			const claim = directAdmission.claim(record, ctx, owned);
 			try {
-				const review = `Reservation: ${task.admission.identity}\nComplete checkout set:\n${record.checkouts.join("\n")}\nSaved resources:\n${directAdmission.evidence(record, ctx)}\n${task.recovery ?? ""}`;
+				// The /subagent report above shows the saved resources; a long dialog title can push the choices out of view.
+				const review = `Reservation: ${task.admission.identity}\nComplete checkout set:\n${record.checkouts.join("\n")}\nSaved resources: see the workflow report above.\n${task.recovery ?? ""}`;
 				const proof = directAdmission.hasProof(record, ctx);
 				if (proof) {
 					if (!await ctx.ui.confirm("Release protection from saved proof", `${review}\nNo worker will be stopped, replayed, or deleted. Release this exact reservation?`) || !owned()) return "Protection retained.";
@@ -799,7 +802,13 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		const graph = isDependencyGraph(workflow);
 		const selected = workflow.repositories ? await resolveWorkspaceScope(ctx.cwd, workflow.repositories, signal) : undefined;
 		const catalog = loadRoleCatalog();
-		for (const delegation of workflow.delegations) findRole(catalog, delegation.role);
+		for (const delegation of workflow.delegations) {
+			const role = findRole(catalog, delegation.role);
+			// A Role limited to read tools cannot complete a write and would hold admission for nothing.
+			if (delegation.access === "write" && !role.extensions.length && !role.mcps?.length && role.tools.every((tool) => READ_ONLY_ROLE_TOOLS.has(tool))) {
+				throw new Error(`Role ${role.name} has only read tools (${role.tools.join(", ") || "none"}), so task ${delegation.name} cannot use access "write". Use a Role with write tools, or set access "read".`);
+			}
+		}
 		const policy = currentPolicy();
 		const savedPolicy = claimRecovery?.policy;
 		const limits = executorLimits(policy);
@@ -968,6 +977,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		if (signal?.aborted) abort();
 		const run = (async () => {
 			let stopDispatch = false;
+			// Writers that ended normally and reported blocked; their release still needs lease proof.
+			const reportedBlocked = new Set<string>();
 			const prelaunchFailures = new Set<string>();
 			let remainingCorrections = policy.maxCorrections;
 			try {
@@ -1113,6 +1124,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 						finishWidgetItem(entry.id, "success");
 						return output.text;
 					} catch (error) {
+						if (writes && !graph && !verifying && error instanceof DirectReportedOutcomeError && error.outcome === "blocked") reportedBlocked.add(entry.id);
 						if (verifying) {
 							stopDispatch = true;
 							local.recovery = "Acceptance did not complete successfully; inspect the edits and close the workflow to release the checkout.";
@@ -1144,7 +1156,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 					states.set(entry.id, { ...states.get(entry.id)!, status: "rejected", failure });
 					prelaunchFailures.add(entry.id); // No worker was launched for this entry.
 				});
-				if (writes && !controller.signal.aborted && !stopDispatch && [...states.values()].every((state) => state.status === "succeeded" || (state.status === "rejected" && prelaunchFailures.has(state.id)) || (prelaunchFailures.size > 0 && (state.status === "blocked" || state.status === "pending")))) await local.close!(() => current());
+				if (writes && !controller.signal.aborted && !stopDispatch && [...states.values()].every((state) => state.status === "succeeded" || (state.status === "rejected" && (prelaunchFailures.has(state.id) || reportedBlocked.has(state.id))) || ((prelaunchFailures.size > 0 || reportedBlocked.size > 0) && (state.status === "blocked" || state.status === "pending")))) await local.close!(() => current());
 			} catch { /* Cancellation and worker failures are reflected in the entry states. */ }
 			finally {
 				if (controller.signal.aborted) try { journal?.stop(); } catch (error) { if (ctx.hasUI) ctx.ui.notify(`Recovery journal: ${boundedError(error).message}`, "warning"); }
@@ -1220,6 +1232,9 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 					&& tabs?.every((tab) => manager.getBranch().some((entry) => entry.type === "custom"
 						&& entry.customType === DIRECT_TAB_TYPE && (entry.data as DirectTabRecord)?.taskId === parsed.id
 						&& (entry.data as DirectTabRecord)?.tabId === tab.tabId)) === true;
+				if (!local && directAdmission.inventory(ctx).records.some((record) => record.taskId === parsed.id && record.state === "held")) {
+					throw new Error(`Workflow ${parsed.id} holds a recovered checkout reservation, and this Pi process does not own its workers, so it cannot cancel them. Ask the user to open /subagent, select the workflow, and choose "Review recovered checkout protection".`);
+				}
 				if (!local || !(local.native ? local.nativeCurrent?.() : tabs?.length) || !current() || local.allocation) throw new Error("Cancellation requires a locally owned workflow on this session branch. Inspect /subagent for recovery.");
 				const text = await closeDirect({ id: parsed.id, tabs }, current);
 				return { content: [{ type: "text" as const, text }], details: { taskId: parsed.id, outcome: "cancelled" } };

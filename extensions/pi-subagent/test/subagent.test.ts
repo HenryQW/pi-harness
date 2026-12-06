@@ -527,7 +527,7 @@ async function writeWorkerRole(agentDir: string): Promise<void> {
 	await writeFile(join(agentDir, "config", "pi-subagent", "worker.md"), `---
 name: worker
 description: Does bounded work
-tools: [read]
+tools: [read, write]
 extensions: []
 skills: []
 ---
@@ -553,7 +553,7 @@ if (prompt.includes("Return exactly one JSON object") && !prompt.includes("Decla
 if (prompt.startsWith("Task: establish preliminary")) answer = JSON.stringify({outcome:"succeeded",answer:corrected});
 if (prompt.startsWith("Task: report multiplier")) answer = JSON.stringify({outcome:"succeeded",answer:"2"});
 if (prompt.startsWith("Task: calculate final")) answer = JSON.stringify({outcome:"succeeded",answer:dependentAnswer(prompt)});
-if (prompt.includes("Declared access: write")) answer = prompt.includes("bad-completion") ? "not JSON" : JSON.stringify({ outcome: prompt.includes("failed-completion") ? "failed" : "succeeded", answer: prompt.includes("null-in-answer") ? "result" + String.fromCharCode(0) : "writer done" });
+if (prompt.includes("Declared access: write")) answer = prompt.includes("bad-completion") ? "not JSON" : JSON.stringify({ outcome: prompt.includes("failed-completion") ? "failed" : prompt.includes("blocked-completion") ? "blocked" : "succeeded", answer: prompt.includes("null-in-answer") ? "result" + String.fromCharCode(0) : "writer done" });
 if (prompt.includes("write-checkout")) writeFileSync("owned.txt", "changed");
 if (prompt.includes("correct-marker") && prompt.includes("Correct the definite acceptance failure") && prompt.includes("marker missing")) writeFileSync("marker.txt", "corrected");
 if (prompt.includes("show-events")) {
@@ -679,7 +679,9 @@ test("native writer failure and uncertain lease retain admission until guarded l
 			assert.equal(details.cost, 0.03);
 			assert.equal(details.entries[1].tokens, undefined);
 			assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native").length, 1);
-			assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
+			const held = await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx);
+			assert.equal(held.block, true);
+			assert.match(held.reason, /whatever path or project its input names/, "the block must state that it covers every Main tool, not only the named checkout");
 			const original = app.ctx.sessionManager.getBranch;
 			const cancel = { mode: "cancel", id: app.sentMessages[0]!.message.details.taskId };
 			app.ctx.sessionManager.getBranch = () => [];
@@ -700,6 +702,37 @@ test("native writer failure and uncertain lease retain admission until guarded l
 			assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "released", toolName: "edit", input: {} }, app.ctx), undefined);
 			for (const session of app.sentMessages[0]!.message.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 		}
+	});
+});
+
+test("native last writer that reports blocked completes and releases admission after lease proof", async () => {
+	await nativeEnvironment(async () => {
+		const app = harness({ lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", tasks: [
+			{ role: "worker", name: "First", task: "first write", access: "write" },
+			{ role: "worker", name: "Second", task: "blocked-completion", access: "write" },
+		] };
+		await app.handlers.get("tool_call")!({ toolCallId: "writer", toolName: "delegate_task", input: params }, app.ctx);
+		await app.tool.execute("writer", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "writer" });
+		await waitFor(() => app.sentMessages.length === 1);
+		assert.deepEqual(app.sentMessages[0]!.message.details.entries.map((entry: any) => entry.status), ["succeeded", "rejected"]);
+		assert.match(app.sentMessages[0]!.message.content, /reported blocked/);
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined, "a proved-stopped blocked writer must not keep the checkout");
+		for (const session of app.sentMessages[0]!.message.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("a write request with a read-only Role is refused before admission", async () => {
+	await nativeEnvironment(async (agentDir) => {
+		await writeFile(join(agentDir, "config", "pi-subagent", "looker.md"), "---\nname: looker\ndescription: Looks only\ntools: [read, grep]\nextensions: []\nskills: []\n---\nLook.\n");
+		const app = harness();
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", role: "looker", name: "Look", task: "change a file", access: "write" };
+		await assert.rejects(app.tool.execute("writer", params, undefined, undefined, app.ctx), /only read tools .*cannot use access "write"/);
+		assert.equal(app.sentMessages.length, 0);
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "edit", toolName: "edit", input: {} }, app.ctx), undefined);
 	});
 });
 
