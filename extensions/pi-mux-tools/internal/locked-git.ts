@@ -4,7 +4,7 @@ export type GitMutation = { cwd: string } & ({ operation: "remove"; checkout: st
 
 // Only these two mutations need borrowed locks. Read-only commands still use Pi's executor.
 export async function runLockedGit(mutation: GitMutation, descriptors: readonly number[]): Promise<void> {
-	if (descriptors.length !== (mutation.operation === "remove" ? 2 : 1) || descriptors.some(fd => !Number.isInteger(fd) || fd < 0)) throw new Error("Required Git lock descriptors are unavailable; reload with the current Pi Herdr package.");
+	if (descriptors.length !== (mutation.operation === "remove" ? 2 : 1) || descriptors.some(fd => !Number.isInteger(fd) || fd < 0)) throw new Error("Required Git lock descriptors are unavailable; reload with the current Pi Mux package.");
 	const args = mutation.operation === "remove" ? ["worktree", "remove", ...(mutation.force ? ["--force"] : []), mutation.checkout] : ["pull", "--ff-only"];
 	await new Promise<void>((resolve, reject) => {
 		const child = spawn("git", args, { cwd: mutation.cwd, stdio: ["ignore", "ignore", "pipe", ...descriptors] });

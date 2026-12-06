@@ -151,7 +151,7 @@ Native `/reload` replaces the extension instance and removes its event-bus liste
 
 Every release must name its authority. A proved release requires complete saved proof, not only a `stopped` status. A human release requires the saved typed identity and the exact reviewed admission and worker evidence. Missing, conflicting, or changed release evidence blocks writes and session replacement, including for older receipts. Replay never creates missing consent or inspects live workers. Native forks can change parent links and move labels without changing worker evidence.
 
-A journal error blocks writes even when Pi reports the `session_start` error and continues. An older shared coordinator must support both journal capability detection and the required methods. Otherwise writes remain blocked; load the current Pi Herdr package in every extension. New read-only tasks and read tools remain available.
+A journal error blocks writes even when Pi reports the `session_start` error and continues. An older shared coordinator must support both journal capability detection and the required methods. Otherwise writes remain blocked; load the current Pi Mux package in every extension. New read-only tasks and read tools remain available.
 
 Recovered admission is a write barrier, not process-control authority. Replay does not restore worker handles, replay tasks, or stop processes. Continuation and collection of recorded workers wait while admission is unresolved. Reload is not termination proof.
 

@@ -189,7 +189,7 @@ export function registerCheckoutAdmission(pi: AdmissionHost, directCanWrite: (in
 	const admission = checkoutAdmission(pi);
 	admission.classifyDirect((input) => {
 		if (directCanWrite(input) && admission.supportsCheckoutSets !== true && input && typeof input === "object" && Object.hasOwn(input, "repositories")) {
-			throw new Error("The active checkout coordinator does not support repository sets. Reload with the current Pi Herdr package before delegation.");
+			throw new Error("The active checkout coordinator does not support repository sets. Reload with the current Pi Mux package before delegation.");
 		}
 		return directCanWrite(input);
 	}, directCheckouts);

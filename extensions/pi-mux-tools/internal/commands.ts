@@ -48,7 +48,7 @@ export class CommandManager {
 	readonly request: typeof requestHerdr;
 	constructor(root: string, admission: CheckoutAdmission, request = requestHerdr) {
 		for (const method of ["install", "guard", "restore", "release", "complete", "reserve"] as const) {
-			if (typeof admission[method] !== "function") throw new Error("The active checkout coordinator cannot protect managed commands. Reload with the current Pi Herdr package before command actions.");
+			if (typeof admission[method] !== "function") throw new Error("The active checkout coordinator cannot protect managed commands. Reload with the current Pi Mux package before command actions.");
 		}
 		this.root = root; this.admission = admission; this.request = request;
 		admission.guard("background-commands", async (checkouts) => { await this.refresh(checkouts); });

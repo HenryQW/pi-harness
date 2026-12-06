@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg width="1280" height="720" viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="clone-flow-title clone-flow-desc" id="clone-flow-root">
-      <title id="clone-flow-title">Pi Herdr clone flow</title>
+      <title id="clone-flow-title">Pi Mux Tools clone flow</title>
       <desc id="clone-flow-desc">The tab route saves its clone session before creating a tab; the worktree route creates its workspace and selects a pane before saving its clone session, and both routes start Pi before focusing the tab with separate recovery rules.</desc>
       <defs>
       <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');

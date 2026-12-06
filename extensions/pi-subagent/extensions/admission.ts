@@ -178,7 +178,7 @@ export function registerDirectAdmission(pi: ExtensionAPI, canWrite: (input: unkn
 	const admission = herdr.checkoutAdmission(pi);
 	const compatible = admission.supportsDirectJournal === true && admission.supportsCheckoutSets === true
 		&& [admission.beginReplacement, admission.admittedCheckouts, admission.restoreSet, admission.complete, admission.guard, admission.hold, admission.install, admission.classifyDirect].every((method) => typeof method === "function");
-	let failure = compatible ? "Direct admission journal has not loaded; writes are blocked." : "The active checkout coordinator cannot replay direct admission journals. Load the current Pi Herdr package in every extension; writes are blocked.";
+	let failure = compatible ? "Direct admission journal has not loaded; writes are blocked." : "The active checkout coordinator cannot replay direct admission journals. Load the current Pi Mux package in every extension; writes are blocked.";
 	let loadedSession: string | undefined;
 	let initialized = false;
 	let records = new Map<string, Record>();

@@ -301,7 +301,7 @@ flowchart LR
     F --> G
 ```
 
-An older shared checkout coordinator without the required command-protection methods stops command registration before any controls are written. Reload with the current Pi Herdr package; the extension does not create a separate coordinator.
+An older shared checkout coordinator without the required command-protection methods stops command registration before any controls are written. Reload with the current Pi Mux package; the extension does not create a separate coordinator.
 
 Verified terminal owners and owners released by the user cannot be restored by an older recovery scan. A missing record does not prove completion; unknown owners without an explicit release stay held.
 
