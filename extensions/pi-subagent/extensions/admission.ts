@@ -90,19 +90,14 @@ const hasProof = (record: Record, entries: readonly SessionEntry[]) => {
 	});
 };
 
-/** Every saved process lease of a reservation, or undefined when any saved resource has no exact lease. */
-export function savedLeases(record: { resources?: unknown[] }): { leasePath: string; leaseIdentity: ProcessLeaseIdentity }[] | undefined {
-	const leases = new Map<string, { leasePath: string; leaseIdentity: ProcessLeaseIdentity }>();
-	const add = (value: any) => {
-		if (!value || !text(value.leasePath) || !isAbsolute(value.leasePath) || normalize(value.leasePath) !== value.leasePath || !isProcessLeaseIdentity(value.leaseIdentity)) return false;
-		const saved = leases.get(value.leasePath);
-		if (saved && !isDeepStrictEqual(saved.leaseIdentity, value.leaseIdentity)) return false;
-		leases.set(value.leasePath, { leasePath: value.leasePath, leaseIdentity: value.leaseIdentity });
-		return true;
-	};
-	const complete = (record.resources ?? []).every((resource: any) => resource?.kind === "continuation-sources"
-		? Array.isArray(resource.sources) && resource.sources.length > 0 && resource.sources.every(add) : add(resource));
-	return complete ? [...leases.values()] : undefined;
+/** Worker leases that Main may scan to prove termination after a restart. Only native workers that held their lease
+ * from spawn qualify; any other saved resource (legacy tab, allocation, continuation) returns undefined. */
+export function agentLeases(record: { resources?: unknown[] }): { leasePath: string; leaseIdentity: ProcessLeaseIdentity; sessionFile: string }[] | undefined {
+	const resources = record.resources ?? [];
+	const valid = resources.length > 0 && resources.every((resource: any) => resource?.kind === "native-intent" && resource.spawnLease === true
+		&& ["leasePath", "sessionFile"].every((key) => text(resource[key]) && isAbsolute(resource[key]) && normalize(resource[key]) === resource[key])
+		&& isProcessLeaseIdentity(resource.leaseIdentity));
+	return valid ? resources.map(({ leasePath, leaseIdentity, sessionFile }: any) => ({ leasePath, leaseIdentity, sessionFile })) : undefined;
 }
 
 const identity = (record: Record) => `${record.sessionId}/${record.taskId}/${record.token}`;
@@ -140,7 +135,8 @@ function replay(entries: readonly SessionEntry[]): Map<string, Record> {
 			const { release, waiver, ...checkpoint } = record;
 			if (!isDeepStrictEqual({ ...checkpoint, state: "held" }, previous)
 				|| (release === "proved" ? !hasProof(previous!, entries)
-					: waiver!.identity !== identity(previous!) || waiver!.evidence !== evidence(previous!, entries))) {
+					: waiver!.identity !== identity(previous!) || waiver!.evidence !== evidence(previous!, entries)
+						|| (release === "agent-scanned" && !agentLeases(previous!)))) {
 				throw new Error("Direct release has incomplete or changed proof or user consent; protection retained.");
 			}
 		} else held.add(JSON.stringify(record));
@@ -249,6 +245,7 @@ export function registerDirectAdmission(pi: ExtensionAPI, canWrite: (input: unkn
 					if (!claims.has(key) || !valid()) throw new Error("Direct recovery scope or evidence changed; protection retained.");
 					if (kind === "proved" && !hasProof(reviewed, ctx.sessionManager.getEntries())) throw new Error("Worker termination is unproved; protection retained.");
 					if (kind !== "proved" && typedIdentity !== identity(reviewed)) throw new Error("Exact typed reservation identity is required; protection retained.");
+					if (kind === "agent-scanned" && !agentLeases(reviewed)) throw new Error("Only native workers that held their lease from spawn permit an agent release; protection retained.");
 					save({ ...reviewed, state: "released", release: kind, ...(kind !== "proved"
 						? { waiver: { identity: typedIdentity!, evidence: savedEvidence } } : {}) });
 					admission.complete(key);
