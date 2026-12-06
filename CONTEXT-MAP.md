@@ -18,9 +18,10 @@ Each context defines package-specific language and its boundary. Contexts are ad
 | `pi-footer` | [Pi Footer](extensions/pi-footer/CONTEXT.md) | Checkout identity, usage, work time, status, tool-row folding, and opening the current directory |
 | `pi-goal` | [Pi Goal](extensions/pi-goal/CONTEXT.md) | Branch-derived Goals, Evidence-based completion, Continuation limits, and Budget |
 | `pi-herdr` | [Pi Herdr](packages/pi-herdr/CONTEXT.md) | Herdr panes, Pi-agent launches, and shell readiness |
-| `pi-herdr-tools` | [Pi Herdr Tools](extensions/pi-herdr-tools/CONTEXT.md) | Conversation clones, handoffs, side questions, titles, and worktree completion |
+| `pi-herdr-tools` | [Pi Herdr Tools](extensions/pi-herdr-tools/CONTEXT.md) | Conversation clones, handoffs, side questions, titles, and worktree completion, in Herdr mode or Rex mode |
 | `pi-magpie` | [Pi Magpie](extensions/pi-magpie/CONTEXT.md) | Magpie model selection, provider quota, and refresh status |
 | `pi-memory` | [Pi Memory](extensions/pi-memory/CONTEXT.md) | Durable cross-session facts, candidate review, and approved rule promotion |
+| `pi-rex` | [Pi Rex](packages/pi-rex/CONTEXT.md) | Rex blocks, windows, sessions, and the Herdr or Rex mode choice |
 | `pi-notes` | [Pi Notes](extensions/pi-notes/CONTEXT.md) | User reminders owned by one Git worktree instance |
 | `pi-pr` | [Pi PR](extensions/pi-pr/CONTEXT.md) | Current-branch PR identity, workflow authority, feedback, publication, and confirmed merge |
 | `pi-session-recall` | [Pi Session Recall](extensions/pi-session-recall/CONTEXT.md) | Saved conversation evidence, branch-aware retrieval, and independent mining examples |
@@ -39,6 +40,7 @@ Arrows mean that the first context uses a capability owned by the second, unless
 | --- | --- |
 | `pi-advisor`, `pi-auto-compact`, `pi-herdr-tools`, `pi-memory`, `pi-subagent` → `pi-task-models` | Consumers declare their own Model Tasks and use shared Task Profiles. Pi remains the model authority; see [ADR 017](docs/adr/017-consumer-owned-task-model-routing.md). |
 | `pi-herdr-tools`, `pi-pr`, `pi-subagent` → `pi-herdr` | The shared package supplies Herdr access. Consumers retain conversation and PR workflow ownership; see [ADR 002](docs/adr/002-shared-herdr-cli-client.md). |
+| `pi-herdr-tools`, `pi-pr` → `pi-rex` | The shared package supplies Rex access and chooses Herdr mode or Rex mode once. Consumers keep their workflows; Rex mode covers only features that need no Herdr worktree workspaces or socket identity. |
 | `pi-memory` → `pi-ask-question` | Memory conflict resolution uses the shared question UI; see [candidate review](extensions/pi-memory/README.md#candidate-review). |
 | `pi-footer` ← `pi-pr`, `pi-magpie`, `pi-codegraph` | The footer displays PR, quota, and index status. It also counts completed background workflow entries from a retired subagent install. It does not own those workflows; see [footer display](extensions/pi-footer/README.md#use). |
 | `pi-bark`, `pi-memory` ← `pi-herdr-tools` | Bark uses the Pi session name also shown by Herdr, without reading Herdr state. Memory recognizes side-thread children to omit parent-only injection; see their [Bark](extensions/pi-bark/README.md#automatic-status-notifications) and [Memory](extensions/pi-memory/README.md#works-with) guidance. |
