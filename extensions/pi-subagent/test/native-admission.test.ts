@@ -6,6 +6,9 @@ import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
 import { AgentSessionRuntime, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { checkoutAdmission } from "@henryqw/pi-herdr";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { processLeaseIdentity } from "../dist/process-lease.js";
 import subagentExtension from "../extensions/subagent.ts";
 import { registerDirectAdmission } from "../extensions/admission.ts";
 
@@ -387,12 +390,18 @@ test("native release failure, stale scope, and overlapping reservations keep the
 
 test("native uncertain recovery requires typed human waiver and retains the warning after reload", async (t) => {
 	const h = await native(t);
-	const record = { ...savedHold(h), proof: "unproved", resources: [{ kind: "allocation-intent", name: "unknown" }] };
+	const record = { ...savedHold(h, "direct-95349acd-b726-4580-9ec1-e98e6beda9a8"), proof: "unproved", resources: [{ kind: "allocation-intent", name: "unknown" }] };
 	h.api.appendEntry("subagent-direct-admission", record);
 	h.manager.appendLabelChange(h.manager.getLeafId()!, "reviewed reservation");
 	h.api.appendEntry("subagent-direct-tab", { taskId: record.taskId, name: "unknown allocation" });
 	await h.session.reload();
-	await reviewRecovery(h, record.taskId, { override: true, input: async () => "wrong-token" });
+	const cancel = h.session.extensionRunner.getToolDefinition("delegate_task")!;
+	await assert.rejects(cancel.execute("cancel", { mode: "cancel", id: record.taskId }, undefined, undefined, h.ctx as never),
+		/Main cannot check: only native workers with a lease held from spawn and a saved PID qualify.*Review recovered checkout protection/, "Main cannot release a reservation without spawn leases, and must name the human action");
+	const wrong = await reviewRecovery(h, record.taskId, { override: true, input: async () => "wrong-token" });
+	const release = wrong.dialogs.find((title) => title.includes("A worker may still change ANY listed checkout"))!;
+	assert.ok(release, "the release choice must be offered");
+	assert.ok(!release.includes("allocation-intent"), "saved evidence must stay out of the selection title so the release choice stays visible");
 	assert.equal((await h.call("wrong-confirmation"))?.block, true);
 	const report = await reviewRecovery(h, record.taskId, { override: true });
 	assert.ok(report.reports.some((text) => text.includes("worker termination remains unproved")));
@@ -569,4 +578,63 @@ test("a standalone read record permits edits after a host reload", async (t) => 
 	h.api.appendEntry("subagent-direct-native", { taskId: "read-only", entryId: "reader:0", access: "read" });
 	await h.session.reload();
 	assert.equal(await h.call("edit-after-read"), undefined);
+});
+
+async function recoveredWriter(h: Awaited<ReturnType<typeof native>>, t: { after: (fn: () => void) => void }, options: { spawnLease?: boolean; savedProcess?: boolean; startOffsetMs?: number } = {}) {
+	const worker = join(h.root, "worker-session");
+	await mkdir(worker, { mode: 0o700 });
+	const leasePath = join(worker, "process.lease"), sessionFile = join(worker, "session.jsonl");
+	await writeFile(leasePath, "", { mode: 0o600 });
+	const leaseIdentity = await processLeaseIdentity(leasePath);
+	// Like a real worker, the holder leads its own process group and replaces its argv with a process title.
+	const spawnedAt = Date.now();
+	const holder = spawn(process.execPath, ["-e", `process.title = "pi"; require("node:fs").openSync(${JSON.stringify(leasePath)}, "r"); console.log("open"); setInterval(() => {}, 1000);`],
+		{ detached: true, stdio: ["ignore", "pipe", "inherit"] });
+	t.after(() => { holder.kill("SIGKILL"); });
+	await once(holder.stdout!, "data");
+	const record = { ...savedHold(h, "direct-0b3c8f5e-1d2a-4c6b-9e7f-a1b2c3d4e5f6"), proof: "unproved",
+		resources: [{ kind: "native-intent", entryId: "w:0", ...(options.spawnLease === false ? {} : { spawnLease: true }), sessionFile, leasePath, leaseIdentity, turn: "turn", cwd: h.root, role: "implementer" },
+			...(options.savedProcess === false ? [] : [{ kind: "native-process", entryId: "w:0", leasePath, pid: holder.pid, spawnedAt: spawnedAt + (options.startOffsetMs ?? 0) }])] };
+	h.api.appendEntry("subagent-direct-admission", record);
+	await h.session.reload();
+	assert.equal((await h.call("before"))?.block, true);
+	const cancel = async () => (await h.session.extensionRunner.getToolDefinition("delegate_task")!.execute("cancel", { mode: "cancel", id: record.taskId }, undefined, undefined, h.ctx as never)).content[0] as { text: string };
+	return { holder, record, cancel };
+}
+
+test("Main cancel stops a recovered writer's lease holder and releases its reservation without the user", async (t) => {
+	const h = await native(t);
+	const { holder, cancel } = await recoveredWriter(h, t);
+	const exited = once(holder, "exit");
+	assert.match((await cancel()).text, new RegExp(`released after 1 saved worker lease\\(s\\) scanned empty twice\\. Stopped process\\(es\\): ${holder.pid}`));
+	await exited;
+	assert.equal(await h.call("after"), undefined, "the released reservation must not block Main");
+	await h.session.reload();
+	assert.equal(await h.call("after-reload"), undefined, "the agent receipt must replay as a release");
+	const saved = (h.manager.getEntries().filter((entry) => entry.type === "custom" && entry.customType === "subagent-direct-admission").at(-1) as any).data;
+	assert.equal(saved.release, "agent-scanned");
+	assert.deepEqual(h.errors, []);
+});
+
+test("Main cancel never signals a lease holder whose start time differs from the saved worker and keeps protection", async (t) => {
+	const h = await native(t);
+	// A reused PID: the saved worker started a minute before this holder.
+	const { holder, cancel } = await recoveredWriter(h, t, { startOffsetMs: -60_000 });
+	await assert.rejects(cancel(), /still held by process\(es\) \d+, which are not the saved worker/);
+	assert.equal(holder.exitCode, null);
+	assert.equal(holder.signalCode, null, "Main must not signal a process that is not the worker");
+	assert.equal((await h.call("after"))?.block, true);
+});
+
+test("Main cancel keeps protection for a writer without a saved worker PID, and replay rejects a forged agent release", async (t) => {
+	const h = await native(t);
+	const { record, cancel } = await recoveredWriter(h, t, { savedProcess: false });
+	await assert.rejects(cancel(), /only native workers with a lease held from spawn and a saved PID qualify.*Review recovered checkout protection/);
+	assert.equal((await h.call("after"))?.block, true);
+	const held = (h.manager.getEntries().filter((entry) => entry.type === "custom" && entry.customType === "subagent-direct-admission").at(-1) as any).data;
+	const reservation = `${record.sessionId}/${record.taskId}/${record.token}`;
+	assert.equal(`${held.sessionId}/${held.taskId}/${held.token}`, reservation);
+	h.api.appendEntry("subagent-direct-admission", { ...held, state: "released", release: "agent-scanned", waiver: { identity: reservation, evidence: "forged" } });
+	await h.session.reload();
+	assert.equal((await h.call("after-forged"))?.block, true, "a forged agent release must not replay as a release");
 });

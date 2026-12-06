@@ -18,6 +18,13 @@ const MAIN_NON_WRITING_TOOLS = new Set([
 	"read", "grep", "find", "ffgrep", "fffind", "ls", "codegraph_explore", "subagent_status", "codemode",
 ]);
 
+// A direct admission owner is the JSON array [journal, session, workflow id, token].
+const directWorkflow = (owner: string | undefined) => {
+    try { const parsed = JSON.parse(owner ?? ""); return Array.isArray(parsed) && parsed[0] === "subagent-direct-admission" && typeof parsed[2] === "string" ? parsed[2] : undefined; } catch { return undefined; }
+};
+// Main tools run from the session checkout, so admission cannot trust a path or project named in their input.
+const scopeNote = (owner: string | undefined) => ` This block covers every Main tool except read-only tools, whatever path or project its input names, because Main tools run from this checkout.${directWorkflow(owner) ? ` If that direct workflow should end (for example, its result never arrived), call delegate_task with {"mode":"cancel","id":"${directWorkflow(owner)}"} to stop its workers and release the reservation.` : ""}`;
+
 export function checkoutToolCanWrite(toolName: string, input: unknown, directCanWrite: (input: unknown) => boolean): boolean {
 	return toolName === "delegate_task" ? directCanWrite(input) : !MAIN_NON_WRITING_TOOLS.has(toolName);
 }
@@ -102,7 +109,7 @@ function createAdmission() {
 			release(event.toolCallId);
 			return {
 				block: true,
-				reason: `Checkout set ${keys.join(", ")} has ${owner ? `an admitted direct writer (${owner})` : `a Main potentially-writing call in flight (${main})`}; retry after it stops.`,
+				reason: `Checkout set ${keys.join(", ")} has ${owner ? `an admitted direct writer (${owner})` : `a Main potentially-writing call in flight (${main})`}; retry after it stops.${owner ? scopeNote(owner) : ""}`,
 			};
 		}
 		call.keys = keys;
@@ -154,7 +161,7 @@ function createAdmission() {
 			const conflict = [...durable].find(([, keys]) => keys.includes(checkout))?.[0]
 				?? ownerByCheckout.get(checkout)
 				?? [...calls].find(([, call]) => call.keys?.includes(checkout))?.[0];
-			if (conflict) throw new Error(`Checkout ${checkout} has an active writer (${conflict}); wait until it stops.`);
+			if (conflict) throw new Error(`Checkout ${checkout} has an active writer (${conflict}); wait until it stops.${scopeNote(conflict)}`);
 			durable.set(owner, [checkout]);
 			return () => { durable.delete(owner); };
 		},

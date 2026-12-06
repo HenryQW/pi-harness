@@ -8,7 +8,7 @@ import { registerConfigReporting } from "@henryqw/pi-config-store";
 import { capEphemeralSubagentOutput as capOutput, createEphemeralSubagentExecutor, createSubagentConfigStore, DEFAULT_SUBAGENT_CONFIG, DELEGATE_TASK, DIRECT_ROLE_TASKS, directRoleTask, findRole, formatDuration, loadRoleCatalog, prepareRoleLaunch, resolveRolePackageResources, resolveTaskRoute, ROLE_TOOL_POLICY_FLAG, type ExecutionPolicySnapshot, type Role } from "@henryqw/pi-subagent";
 import { resolveExecutionPolicy } from "./config.ts";
 import { captureFallbackWarning } from "./task-model-fallback.ts";
-import { registerDirectAdmission } from "./admission.ts";
+import { agentLeases, registerDirectAdmission } from "./admission.ts";
 import { registerIsolatedExtension } from "./isolated.ts";
 import { registerWorkspaceExtension } from "./workspace.ts";
 import { resolveWorkspaceScope } from "../dist/workspace-scope.js";
@@ -17,7 +17,7 @@ import { MODEL_CLASS_GUIDANCE } from "./model-class-policy.ts";
 import { compactCost, compactTokens, ENTRY_STATUS_PRESENTATION, formatWorkflowResult, workerOutputForMain, type BackgroundWorkflowTransportDetails, type WorkflowTransportEntry } from "./result-transport.ts";
 import { checkoutNote, DelegateTaskParameters, identifyWorkflowEntries, isDependencyGraph, parseDelegateTask, parseWorkflow, runDependencyGraph, runForegroundWorkflow, snapshotCheckout, writesCheckout, type CheckoutSnapshot, type ParsedWorkflow, type WorkflowEntry } from "./workflow.ts";
 import { workspaceNeedsCollection } from "../dist/collection.js";
-import { assertSettledDirectSession, createDirectHerdr, directTaskReader, type DirectAllocation, type DirectHandle, type DirectTab, type DirectToolActivity } from "../dist/direct-herdr.js";
+import { assertSettledDirectSession, createDirectHerdr, DirectReportedOutcomeError, directTaskReader, type DirectAllocation, type DirectHandle, type DirectTab, type DirectToolActivity } from "../dist/direct-herdr.js";
 import { isProcessLeaseIdentity, processLeaseIdentity, scanProcessLease } from "../dist/process-lease.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runNativeDirect, type NativeSession } from "./direct-native.ts";
@@ -28,6 +28,8 @@ const WIDGET_KEY = "subagent-status";
 const WIDGET_INTERVAL_MS = 1_000;
 const MAX_WIDGET_ITEMS = 8;
 const MAX_WIDGET_LINES = 6;
+// Tools that cannot change files; a Role limited to these, without extensions or MCP servers, cannot write.
+const READ_ONLY_ROLE_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls", "git_read", "fffind", "ffgrep", "codegraph_explore"]);
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 type WidgetStatus = "working" | "success" | "failure";
@@ -523,7 +525,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			const owned = () => current() && !directTasks.has(task.id);
 			const claim = directAdmission.claim(record, ctx, owned);
 			try {
-				const review = `Reservation: ${task.admission.identity}\nComplete checkout set:\n${record.checkouts.join("\n")}\nSaved resources:\n${directAdmission.evidence(record, ctx)}\n${task.recovery ?? ""}`;
+				// The /subagent report above shows the saved resources; a long dialog title can push the choices out of view.
+				const review = `Reservation: ${task.admission.identity}\nComplete checkout set:\n${record.checkouts.join("\n")}\nSaved resources: see the workflow report above.\n${task.recovery ?? ""}`;
 				const proof = directAdmission.hasProof(record, ctx);
 				if (proof) {
 					if (!await ctx.ui.confirm("Release protection from saved proof", `${review}\nNo worker will be stopped, replayed, or deleted. Release this exact reservation?`) || !owned()) return "Protection retained.";
@@ -799,7 +802,13 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		const graph = isDependencyGraph(workflow);
 		const selected = workflow.repositories ? await resolveWorkspaceScope(ctx.cwd, workflow.repositories, signal) : undefined;
 		const catalog = loadRoleCatalog();
-		for (const delegation of workflow.delegations) findRole(catalog, delegation.role);
+		for (const delegation of workflow.delegations) {
+			const role = findRole(catalog, delegation.role);
+			// A Role limited to read tools cannot complete a write and would hold admission for nothing.
+			if (delegation.access === "write" && !role.extensions.length && !role.mcps?.length && role.tools.every((tool) => READ_ONLY_ROLE_TOOLS.has(tool))) {
+				throw new Error(`Role ${role.name} has only read tools (${role.tools.join(", ") || "none"}), so task ${delegation.name} cannot use access "write". Use a Role with write tools, or set access "read".`);
+			}
+		}
 		const policy = currentPolicy();
 		const savedPolicy = claimRecovery?.policy;
 		const limits = executorLimits(policy);
@@ -968,6 +977,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		if (signal?.aborted) abort();
 		const run = (async () => {
 			let stopDispatch = false;
+			// Writers that ended normally and reported blocked; their release still needs lease proof.
+			const reportedBlocked = new Set<string>();
 			const prelaunchFailures = new Set<string>();
 			let remainingCorrections = policy.maxCorrections;
 			try {
@@ -1028,9 +1039,12 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 								if (reason === "exited") nativeCompletedTurns.set(key, session);
 							},
 							task: `${task}${entry.delegation.verification ? `\n\nAcceptance criteria: ${entry.delegation.verification.criteria}` : ""}${selected ? `\n\nExplicit selected repository map: ${JSON.stringify(workflow.repositories)}. Do not modify other repositories or workspace-root files.` : ""}\n\nFinal answer budget: ${answerBytes} bytes; put conclusions first.`, answerBytes,
+							// The saved PID and spawn time let Main signal only this worker after a restart.
+							onSpawn: (session, pid) => releaseAdmission?.effect({ kind: "native-process", entryId: turnId, leasePath: session.leasePath, pid, spawnedAt: Date.now() }),
 							onSession: (session) => {
 								if (!current()) throw new Error("Launching session changed before native start.");
-								releaseAdmission?.effect({ kind: "native-intent", entryId: turnId, ...session });
+								// spawnLease: the worker held this lease from spawn, so Main may prove its exit by lease scans after a restart.
+								releaseAdmission?.effect({ kind: "native-intent", entryId: turnId, spawnLease: true, ...session });
 								const evidence: NativeRecord = { taskId, entryId: turnId, access: writes ? "write" : "read", ref: `${ref}.${turnId === entry.id ? entry.index + 1 : entries.length + entry.index + 1}`, display: nativeDisplays[entry.index]!, ...session };
 								sessions.set(turnId, session);
 								nativeSessionClaims.add(session.sessionFile);
@@ -1113,6 +1127,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 						finishWidgetItem(entry.id, "success");
 						return output.text;
 					} catch (error) {
+						if (writes && !graph && !verifying && error instanceof DirectReportedOutcomeError && error.outcome === "blocked") reportedBlocked.add(entry.id);
 						if (verifying) {
 							stopDispatch = true;
 							local.recovery = "Acceptance did not complete successfully; inspect the edits and close the workflow to release the checkout.";
@@ -1144,7 +1159,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 					states.set(entry.id, { ...states.get(entry.id)!, status: "rejected", failure });
 					prelaunchFailures.add(entry.id); // No worker was launched for this entry.
 				});
-				if (writes && !controller.signal.aborted && !stopDispatch && [...states.values()].every((state) => state.status === "succeeded" || (state.status === "rejected" && prelaunchFailures.has(state.id)) || (prelaunchFailures.size > 0 && (state.status === "blocked" || state.status === "pending")))) await local.close!(() => current());
+				if (writes && !controller.signal.aborted && !stopDispatch && [...states.values()].every((state) => state.status === "succeeded" || (state.status === "rejected" && (prelaunchFailures.has(state.id) || reportedBlocked.has(state.id))) || ((prelaunchFailures.size > 0 || reportedBlocked.size > 0) && (state.status === "blocked" || state.status === "pending")))) await local.close!(() => current());
 			} catch { /* Cancellation and worker failures are reflected in the entry states. */ }
 			finally {
 				if (controller.signal.aborted) try { journal?.stop(); } catch (error) { if (ctx.hasUI) ctx.ui.notify(`Recovery journal: ${boundedError(error).message}`, "warning"); }
@@ -1179,6 +1194,58 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		return { content: [{ type: "text" as const, text: `Native direct ${writes ? "write" : "read"} started · ${ref} · ${taskId}. ${entries.length} task(s); one follow-up will arrive in this session. Use /subagent to cancel. ${writes ? "Checkout admission stays held until completion and process termination are proved." : "Read access is not enforced."}` }], details: { taskId, mode: workflow.mode, entries: entries.map(({ id, index, delegation }) => ({ id, index, name: delegation.name, role: delegation.role })) } };
 	};
 
+	/** Main's own release of a reservation that no live owner in this process holds: stop every saved lease holder,
+	 * then require two empty scans of each original lease. Saved records without exact leases keep the human release. */
+	const releaseRecovered = async (record: ReturnType<typeof directAdmission.inventory>["records"][number], ctx: ExtensionContext): Promise<string> => {
+		const epoch = sessionEpoch, manager = ctx.sessionManager, session = manager.getSessionId();
+		const current = () => epoch === sessionEpoch && session === manager.getSessionId() && !directTasks.has(record.taskId);
+		const reservation = `${record.sessionId}/${record.taskId}/${record.token}`;
+		const claim = directAdmission.claim(record, ctx, current);
+		try {
+			if (directAdmission.hasProof(record, ctx)) {
+				claim.release("proved");
+				return `Saved proof accepted; reservation ${reservation} released. Files, commits and session evidence preserved. Inspect changes in ${record.checkouts.join(", ")} before new work.`;
+			}
+			const leases = agentLeases(record);
+			if (!leases) throw new Error(`Reservation ${reservation} has saved worker resources that Main cannot check: only native workers with a lease held from spawn and a saved PID qualify. Protection retained. Ask the user to open /subagent, select the workflow, and choose "Review recovered checkout protection".`);
+			const stopped: number[] = [];
+			for (const { leasePath, leaseIdentity, pid: workerPid, spawnedAt } of leases) {
+				const scan = async (pid?: number) => {
+					if (!current()) throw new Error("Session or branch changed during recovered release; protection retained.");
+					await processLeaseIdentity(leasePath, leaseIdentity);
+					const holders = await scanProcessLease(leasePath, (args) => pi.exec("lsof", args, { cwd: ctx.cwd, timeout: 3_000 }), pid);
+					await processLeaseIdentity(leasePath, leaseIdentity);
+					return holders;
+				};
+				// Signal only the saved worker: the saved PID, still leading its own process group, started when Main spawned it.
+				// The process title hides argv, and an acceptance check witness also leads a group, so neither identifies a worker.
+				const isWorker = async (pid: number) => {
+					if (pid !== workerPid) return false;
+					const result = await pi.exec("ps", ["-o", "pgid=,etime=", "-p", String(pid)], { cwd: ctx.cwd, timeout: 3_000 });
+					const match = result.code === 0 ? /^\s*(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$/.exec(result.stdout) : null;
+					if (!match || Number(match[1]) !== pid) return false;
+					const elapsed = ((Number(match[2] ?? 0) * 24 + Number(match[3] ?? 0)) * 60 + Number(match[4])) * 60 + Number(match[5]);
+					return Math.abs(Date.now() - elapsed * 1_000 - spawnedAt) <= 3_000;
+				};
+				let holders = await scan();
+				for (const [signal, delay] of [["SIGTERM", 1_000], ["SIGKILL", 250]] as const) {
+					if (!holders.length) break;
+					for (const pid of holders) {
+						if (!(await scan(pid)).includes(pid) || !await isWorker(pid)) continue;
+						try { process.kill(-pid, signal); stopped.push(pid); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+					}
+					await sleep(delay);
+					holders = await scan();
+				}
+				if (holders.length) throw new Error(`Worker lease ${leasePath} is still held by process(es) ${holders.join(", ")}, which are not the saved worker or did not stop. Protection retained; Main sends no signal to them. Retry after they end, or ask the user to stop them.`);
+				await sleep(50);
+				if ((await scan()).length) throw new Error(`Worker lease ${leasePath} did not stay empty for two scans; protection retained.`);
+			}
+			claim.release("agent-scanned", reservation);
+			return `Recovered reservation ${reservation} released after ${leases.length} saved worker lease(s) scanned empty twice.${stopped.length ? ` Stopped process(es): ${[...new Set(stopped)].join(", ")}.` : " No worker process was running."} Worker tabs, files, commits and sessions were not changed. Inspect changes in ${record.checkouts.join(", ")} before new work.`;
+		} finally { claim.close(); }
+	};
+
 	pi.registerTool({
 		name: "delegate_task",
 		label: "Subagent",
@@ -1187,7 +1254,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		promptGuidelines: [
 			"Keep small mechanical tasks in Main. For direct work supply role, name, task, access. Use dependsOn names in tasks for prerequisites, or pass {previous} through a chain. Scope each brief and verify worker evidence.",
 			"Direct work shares the checkout. Reads run concurrently without a sandbox. Any possible mutation needs write access and reserves the checkout. For direct writers, optional verification runs structured executable and args checks with acceptance criteria, then at most one correction. dryRun previews a task.",
-			"Print and JSON return the answer inline. Other sessions receive one follow-up. Set wait=true to return inline when Main needs the result immediately. Use continueFrom for a follow-up with the same Role. To stop active work, send mode cancel with its exact workflow id, then inspect partial changes.",
+			"Print and JSON return the answer inline. Other sessions receive one follow-up. Set wait=true to return inline when Main needs the result immediately. Use continueFrom for a follow-up with the same Role. To stop active work, send mode cancel with its exact workflow id, then inspect partial changes. Cancel also stops and releases a recovered writer reservation that blocks Main after a restart.",
 			MODEL_CLASS_GUIDANCE,
 		],
 		parameters: DelegateTaskParameters,
@@ -1220,6 +1287,11 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 					&& tabs?.every((tab) => manager.getBranch().some((entry) => entry.type === "custom"
 						&& entry.customType === DIRECT_TAB_TYPE && (entry.data as DirectTabRecord)?.taskId === parsed.id
 						&& (entry.data as DirectTabRecord)?.tabId === tab.tabId)) === true;
+				const recovered = local ? undefined : directAdmission.inventory(ctx).records.find((record) => record.taskId === parsed.id && record.state === "held");
+				if (recovered) {
+					const text = await releaseRecovered(recovered, ctx);
+					return { content: [{ type: "text" as const, text }], details: { taskId: parsed.id, outcome: "cancelled" } };
+				}
 				if (!local || !(local.native ? local.nativeCurrent?.() : tabs?.length) || !current() || local.allocation) throw new Error("Cancellation requires a locally owned workflow on this session branch. Inspect /subagent for recovery.");
 				const text = await closeDirect({ id: parsed.id, tabs }, current);
 				return { content: [{ type: "text" as const, text }], details: { taskId: parsed.id, outcome: "cancelled" } };

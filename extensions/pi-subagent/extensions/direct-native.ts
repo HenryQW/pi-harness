@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -21,6 +22,7 @@ export async function runNativeDirect(input: {
 	write: boolean;
 	requireSuccess: boolean;
 	onProcessEnd: (reason: "not-started" | "exited") => void;
+	onSpawn?: (session: NativeSession, pid: number) => void;
 	prepare: () => Promise<PreparedRoleLaunch>;
 	source?: NativeSession;
 	onSession: (session: NativeSession) => void;
@@ -29,10 +31,14 @@ export async function runNativeDirect(input: {
 	onUsage: (usage: { totalTokens: number; cost: { total: number } }) => void;
 }): Promise<{ text: string; inline: string; answerFile?: string }> {
 	let transient: Awaited<ReturnType<typeof materializeTransientLaunch>> | undefined;
+	// The worker inherits this descriptor at spawn, so the lease names the live worker from its first instruction.
+	// Main closes its own copy when the worker process ends, before any lease scan can see Main as a holder.
+	let descriptor: number | undefined;
+	const closeDescriptor = () => { if (descriptor !== undefined) { const fd = descriptor; descriptor = undefined; closeSync(fd); } };
 	let session!: NativeSession;
 	let prompt = "";
 	try {
-		const result = await input.executor.run({ signal: input.signal, retryReadOnlySpawn: !input.write, onProcessEnd: input.onProcessEnd, onTokens: input.onTokens, onActivity: input.onActivity, prepare: async () => {
+		const result = await input.executor.run({ signal: input.signal, retryReadOnlySpawn: !input.write, onProcessEnd: (reason) => { closeDescriptor(); input.onProcessEnd(reason); }, onSpawn: (pid) => input.onSpawn?.(session, pid), onTokens: input.onTokens, onActivity: input.onActivity, prepare: async () => {
 			const prepared = await input.prepare();
 			input.signal.throwIfAborted();
 			const directory = input.source ? dirname(input.source.sessionFile) : await mkdtemp(join(tmpdir(), "pi-subagent-native-"));
@@ -40,6 +46,10 @@ export async function runNativeDirect(input: {
 			const leasePath = input.source?.leasePath ?? join(directory, "process.lease");
 			if (!input.source) await writeFile(leasePath, "", { flag: "wx", mode: 0o600 });
 			const leaseIdentity = await processLeaseIdentity(leasePath, input.source?.leaseIdentity);
+			closeDescriptor();
+			descriptor = openSync(leasePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+			const opened = fstatSync(descriptor, { bigint: true });
+			if (String(opened.dev) !== leaseIdentity.device || String(opened.ino) !== leaseIdentity.inode) throw new Error("Opened process lease differs from its saved identity.");
 			session = { sessionFile: input.source?.sessionFile ?? join(directory, "session.jsonl"), leasePath, leaseIdentity, turn, cwd: input.cwd, role: input.role };
 			let task = input.task;
 			const reader = directTaskReader(task, prepared.tools);
@@ -58,7 +68,7 @@ export async function runNativeDirect(input: {
 			if (args.length !== transient.launch.args.length - 1) throw new Error("Role launch must contain exactly one --no-session option.");
 			input.signal.throwIfAborted();
 			input.onSession(session);
-			return { launch: { args: [...args, "--session", session.sessionFile], env: { ...prepared.env, [PI_SUBAGENT_PROCESS_LEASE]: leasePath } }, task: prompt.slice(6), cwd: input.cwd };
+			return { launch: { args: [...args, "--session", session.sessionFile], env: { ...prepared.env, [PI_SUBAGENT_PROCESS_LEASE]: leasePath } }, task: prompt.slice(6), cwd: input.cwd, leaseFd: descriptor };
 		} });
 		if (result.usage) input.onUsage(result.usage);
 		if (result.outcome !== "success") throw new Error(result.errorMessage || result.stderr || `Native Pi exited with ${result.exitCode} (${result.stopReason ?? "unknown"}).`);
@@ -74,6 +84,6 @@ export async function runNativeDirect(input: {
 		if (error instanceof EphemeralSubagentError && error.usage) input.onUsage(error.usage);
 		throw error;
 	} finally {
-		if (transient) await transient.cleanup();
+		try { closeDescriptor(); } finally { if (transient) await transient.cleanup(); }
 	}
 }
