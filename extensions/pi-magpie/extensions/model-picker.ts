@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { SelectList, Text } from "@earendil-works/pi-tui";
+import { type GroupOff, offText } from "./groups.ts";
 
-export default function modelPicker(pi: ExtensionAPI) {
+export default function modelPicker(pi: ExtensionAPI, groupOff: (id: string) => GroupOff | undefined = () => undefined) {
 	pi.registerCommand("magpie-model", {
 		description: "Select a Magpie model by its short name",
 		handler: async (args, ctx) => {
@@ -15,7 +16,8 @@ export default function modelPicker(pi: ExtensionAPI) {
 			const items = models.filter((model) => `${model.provider}/${model.id} ${model.name}`.toLowerCase().includes(query)).map((model) => {
 				const id = shortId(model.id);
 				const label = models.some((other) => other.id !== model.id && other.id === id) ? model.id : id;
-				return { value: model.id, label: `${label} [magpie]`, model };
+				const state = groupOff(model.id);
+				return { value: model.id, label: `${label} [magpie]${state ? ` · ${offText(state, Date.now())}` : ""}`, model, state };
 			});
 			if (!items.length) {
 				ctx.ui.notify("No Magpie models match. Use /model to see all providers.", "warning");
@@ -54,6 +56,10 @@ export default function modelPicker(pi: ExtensionAPI) {
 			}
 			const item = items.find(({ value }) => value === selected);
 			if (!item) return;
+			if (item.state) {
+				ctx.ui.notify(`${item.model.id} is ${offText(item.state, Date.now())}: every member is out of quota or at its usage cap. Run /magpie-groups recheck to try it again.`, "warning");
+				return;
+			}
 			if (await pi.setModel(item.model)) ctx.ui.notify(`Model: ${item.label}`, "info");
 			else ctx.ui.notify("Magpie authentication is unavailable.", "error");
 		},

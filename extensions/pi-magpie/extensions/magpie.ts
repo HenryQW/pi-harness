@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type GroupOff, type Groups, isGroup, off, offText, record, resetTime } from "./groups.ts";
 import modelPicker from "./model-picker.ts";
 
 const instanceId = randomUUID();
@@ -90,14 +91,7 @@ function routeDetails(route?: Route): string {
 		: "route unknown · account unknown");
 }
 
-function resetTime(reset: number, now: number): string {
-	if (!Number.isFinite(reset) || reset <= now) return "?";
-	const minutes = Math.ceil((reset - now) / 60_000);
-	const days = Math.floor(minutes / 1440), hours = Math.floor(minutes % 1440 / 60), remainder = minutes % 60;
-	return `~${[days && `${days}d`, hours && `${hours}h`, remainder && `${remainder}m`].filter(Boolean).join(" ")}`;
-}
-
-export function footer(cards: Card[], failed: boolean, now = Date.now(), selected?: string, route?: Route): { quota: string; model: string } {
+export function footer(cards: Card[], failed: boolean, now = Date.now(), selected?: string, route?: Route, groupOff?: GroupOff): { quota: string; model: string } {
 	const routedProvider = route?.model.split("/")[0];
 	// A relayed route matches the relay's imported card, such as `vps/claude`; a direct route matches a local card.
 	const quotaProvider = route?.quotaProvider || routedProvider;
@@ -106,7 +100,7 @@ export function footer(cards: Card[], failed: boolean, now = Date.now(), selecte
 	const group = selected?.match(/(?:^|\/)group\/(.+)$/)?.[1];
 	const name = group ? `${group} group` : selected || route?.asked || "Magpie";
 	const served = route?.served ? (route.served.startsWith(`${routedProvider}/`) ? route.served : `${routedProvider}/${route.served}`) : route?.model;
-	const state = !route ? "route unavailable" : !route.done ? "routing" : route.status < 200 || route.status >= 300 ? "route failed" : !card ? "account unavailable" : "";
+	const state = groupOff ? `group out of quota, ${offText(groupOff, now)}` : !route ? "route unavailable" : !route.done ? "routing" : route.status < 200 || route.status >= 300 ? "route failed" : !card ? "account unavailable" : "";
 	const model = `${name}${served ? ` → ${served}` : ""}${route && route.tries.length > 1 ? ` fallback(${route.tries.length - 1})` : ""}${state ? ` · ${state}` : ""}`;
 	if (!card) return { quota: "Magpie: quota unavailable", model: maskEmails(model) };
 	const windows = card.windows.filter((w) => !extraUsage(card, w) && !w.text && !w.unlimited && w.balance === undefined && w.remaining !== undefined);
@@ -181,7 +175,32 @@ async function readRoute(url: string, session: string, signal: AbortSignal, head
 	return route;
 }
 
+type Model = NonNullable<ExtensionContext["model"]>;
+
+// Credentials go only to the address the model registry resolves for the model.
+async function gatewayAuth(ctx: ExtensionContext, model: Model, target: URL): Promise<Headers> {
+	if (!/^https?:$/.test(target.protocol)) throw new Error("Invalid gateway protocol");
+	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+	if (!auth.ok || (auth.baseUrl && new URL(auth.baseUrl).origin !== target.origin)) throw new Error("Gateway authentication unavailable");
+	const headers = new Headers();
+	for (const [key, value] of Object.entries(auth.headers ?? {})) if (value !== null) headers.set(key, value);
+	if (auth.apiKey && !headers.has("authorization")) headers.set("authorization", `Bearer ${auth.apiKey}`);
+	return headers;
+}
+
+// One short request is the only check Magpie offers: its quota report has no group members or usage caps.
+async function probe(ctx: ExtensionContext, model: Model, signal: AbortSignal): Promise<{ status: number; headers: Headers }> {
+	const base = new URL(model.baseUrl);
+	const headers = await gatewayAuth(ctx, model, base);
+	headers.set("content-type", "application/json");
+	const response = await fetch(`${model.baseUrl.replace(/\/$/, "")}/chat/completions`, { method: "POST", headers, redirect: "error", signal,
+		body: JSON.stringify({ model: model.id, max_tokens: 16, stream: true, messages: [{ role: "user", content: "ping" }] }) });
+	await response.body?.cancel();
+	return { status: response.status, headers: response.headers };
+}
+
 export default function (pi: ExtensionAPI) {
+	const groups: Groups = new Map();
 	let cards: Card[] = [], failed = false, controller: AbortController | undefined;
 	let running: Promise<void> | undefined, timer: ReturnType<typeof setInterval> | undefined;
 	let active = false, staleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -211,10 +230,12 @@ export default function (pi: ExtensionAPI) {
 		if (!active || !ctx.hasUI) return;
 		const now = Date.now();
 		if (ctx.model?.provider !== "magpie") return;
-		const status = footer(cards, failed, now, ctx.model.id, route);
+		const groupOff = off(groups, ctx.model.id, now);
+		const status = footer(cards, failed, now, ctx.model.id, route, groupOff);
 		ctx.ui.setStatus("magpie-quota", status.quota);
 		ctx.ui.setStatus("magpie-model", status.model);
 		const nextStale = cards.flatMap((card) => [Date.parse(card.readAt || "") + STALE_AFTER, ...card.windows.map((window) => Date.parse(window.resetsAt || ""))]).filter((time) => time > now && time <= now + STALE_AFTER);
+		if (groupOff) nextStale.push(groupOff.until);
 		if (nextStale.length) { staleTimer = setTimeout(() => paint(ctx), Math.min(...nextStale) - now); staleTimer.unref(); }
 	}
 	async function refresh(ctx: ExtensionContext, force = false, restart = false): Promise<void> {
@@ -231,12 +252,7 @@ export default function (pi: ExtensionAPI) {
 				const target = model?.provider === "magpie" && model.baseUrl ? new URL(model.baseUrl) : undefined;
 				const remote = target && !LOOPBACK.includes(target.hostname);
 				if (remote && model) {
-					if (!/^https?:$/.test(target.protocol)) throw new Error("Invalid gateway protocol");
-					const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-					if (!auth.ok || (auth.baseUrl && new URL(auth.baseUrl).origin !== target.origin)) throw new Error("Gateway authentication unavailable");
-					const headers = new Headers();
-					for (const [key, value] of Object.entries(auth.headers ?? {})) if (value !== null) headers.set(key, value);
-					if (auth.apiKey && !headers.has("authorization")) headers.set("authorization", `Bearer ${auth.apiKey}`);
+					const headers = await gatewayAuth(ctx, model, target);
 					const response = await fetch(new URL("/v1/magpie/quotas", target.origin), { headers, redirect: "error", signal: AbortSignal.any([current.signal, AbortSignal.timeout(20_000)]) });
 					if (!response.ok) throw new Error("Quota unavailable");
 					output = JSON.stringify((await response.json()).data);
@@ -305,7 +321,13 @@ export default function (pi: ExtensionAPI) {
 		++routeVersion;
 		paint(ctx);
 	});
-	pi.on("after_provider_response", (_event, ctx) => { requestPending = false; void updateRoute(ctx); });
+	pi.on("after_provider_response", (event, ctx) => {
+		requestPending = false;
+		const id = ctx.model?.provider === "magpie" ? ctx.model.id : "";
+		if (isGroup(id) && record(groups, id, event.status, event.headers, Date.now()) === "off" && ctx.hasUI)
+			ctx.ui.notify(`Magpie ${id} is ${offText(groups.get(id)!, Date.now())}: every member is out of quota or at its usage cap. Run /magpie-groups recheck to try it again.`, "warning");
+		void updateRoute(ctx);
+	});
 	pi.on("turn_end", (_event, ctx) => { requestPending = false; void updateRoute(ctx); });
 
 	pi.on("session_start", (_event, ctx) => {
@@ -349,16 +371,44 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.setStatus("magpie-model", undefined);
 		}
 	});
-	modelPicker(pi);
+	const groupModels = (ctx: ExtensionContext) => ctx.modelRegistry.getAvailable().filter((model) => model.provider === "magpie" && isGroup(model.id));
+	async function recheck(ctx: ExtensionContext, models: Model[]): Promise<string[]> {
+		const lines = await Promise.all(models.map(async (model) => {
+			const answer = await probe(ctx, model, AbortSignal.timeout(60_000)).catch(() => undefined);
+			if (answer) record(groups, model.id, answer.status, answer.headers, Date.now());
+			const state = off(groups, model.id, Date.now());
+			const checked = answer && (answer.status === 402 || answer.status === 429 || (answer.status >= 200 && answer.status < 300));
+			return `${model.id}: ${[!checked && `not checked${answer ? ` (HTTP ${answer.status})` : ""}`, state ? offText(state, Date.now()) : checked && "on"].filter(Boolean).join(", ")}`;
+		}));
+		paint(ctx);
+		return lines;
+	}
+	modelPicker(pi, (id) => off(groups, id, Date.now()));
 	pi.registerCommand("magpie-quota", {
-		description: "Show Magpie quota details or refresh them",
+		description: "Show Magpie quota details, or refresh them and recheck groups that are off",
 		handler: async (args, ctx) => {
 			if (!ctx.hasUI) return;
 			if (args.trim() && args.trim() !== "refresh") { ctx.ui.notify("Usage: /magpie-quota [refresh]", "error"); return; }
 			if (running) await running;
 			if (!active) return;
-			if (args.trim() === "refresh") await refresh(ctx, true);
-			if (active) ctx.ui.notify(`Magpie: ${routeDetails(route)}\n\n${details(cards, failed)}`, failed ? "warning" : "info");
+			let checked: string[] = [];
+			if (args.trim() === "refresh") [, checked] = await Promise.all([refresh(ctx, true), groups.size ? recheck(ctx, groupModels(ctx).filter((model) => off(groups, model.id, Date.now()))) : []]);
+			if (active) ctx.ui.notify(`Magpie: ${routeDetails(route)}\n\n${details(cards, failed)}${checked.length ? `\n\nGroups rechecked:\n${checked.join("\n")}` : ""}`, failed ? "warning" : "info");
+		},
+	});
+	pi.registerCommand("magpie-groups", {
+		description: "Show which Magpie groups are off, or recheck every group",
+		handler: async (args, ctx) => {
+			if (!ctx.hasUI) return;
+			if (args.trim() && args.trim() !== "recheck") { ctx.ui.notify("Usage: /magpie-groups [recheck]", "error"); return; }
+			const models = groupModels(ctx);
+			if (!models.length) { ctx.ui.notify("No Magpie groups are available.", "warning"); return; }
+			const now = Date.now();
+			const lines = args.trim() ? await recheck(ctx, models) : models.map((model) => {
+				const state = off(groups, model.id, now);
+				return `${model.id}: ${state ? offText(state, now) : "on"}`;
+			});
+			ctx.ui.notify(`Magpie groups:\n${lines.join("\n")}`, lines.some((line) => / off |not checked/.test(line)) ? "warning" : "info");
 		},
 	});
 }
