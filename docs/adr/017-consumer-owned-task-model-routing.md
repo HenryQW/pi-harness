@@ -43,6 +43,4 @@ Task-model routing defaults were centralized in `DEFAULT_TASK_ASSIGNMENTS` insid
 
 ## Delegate integration
 
-Pi Subagent owns direct delegation through `delegate_task`. It declares a Model Task for each built-in role. An explicit native task assignment takes priority over an inherited Billion Context role assignment. Direct workers resolve available text models independently of the parent session’s model scope.
-
-The separate Billion Context adapter applies only when that package provides its own delegation tool. It selects a route at the tool-call boundary and preserves the route on resume.
+Pi Subagent owns direct delegation through `delegate_task`. It declares a Model Task for each built-in role. Direct workers resolve available text models independently of the parent session’s model scope.

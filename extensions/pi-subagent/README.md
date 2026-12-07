@@ -10,8 +10,6 @@ Requires Pi 1.8.0 or later in the 1.x series.
 pi install npm:@henryqw/pi-subagent
 ```
 
-If you use Billion Context for compression, set `pi.subagents` to `false` in `~/.config/billion-context/billion-context.json`. If you set `BILI_CONFIG_FILE`, edit that file instead. Restart Pi after you change the setting.
-
 Configure the required role profiles with `/task-models`. Pi shows workers in the current terminal. Shared-checkout writes require `lsof` for process checks.
 
 ## Use

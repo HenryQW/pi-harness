@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { registerBiliModels } from "./delegate-routing.js";
 import { Container, Key, matchesKey, SelectList, Text } from "@earendil-works/pi-tui";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { getAgentDir, getSelectListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -547,7 +546,6 @@ export function createTaskModelsExtension(
 	const repairStore = taskModelsConfigStore(agentDir, true);
 	const presetsStore = taskModelPresetsStore(agentDir);
 	const reporter = registerConfigReporting(pi, [configStore, presetsStore]);
-	registerBiliModels(pi, agentDir, (ctx) => reporter.report(ctx, configStore, configStore.loadSync()));
 	pi.on("session_start", (_event, ctx) => {
 		const loaded = configStore.loadSync();
 		if (loaded.source === "missing") {

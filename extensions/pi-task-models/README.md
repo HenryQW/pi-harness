@@ -54,7 +54,7 @@ Use Pi Subagent’s `delegate_task` for direct delegation. In `/task-models`, se
 | `scout` | `fast` |
 | `reviewer`, `implementer`, `planner`, `oracle` | `balanced` |
 
-Pi Subagent reuses an existing Billion Context role assignment until you assign a profile to the native role. A request’s `modelClass` overrides the role profile for that launch.
+A request’s `modelClass` overrides the role profile for that launch.
 
 Direct workers select from Pi’s available text models. The parent session’s model scope applies only to the parent. Profile changes take effect on the next launch. If a profile has no usable route, Pi Subagent reports the error before starting the worker.
 
