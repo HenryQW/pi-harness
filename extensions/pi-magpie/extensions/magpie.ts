@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import modelPicker from "./model-picker.ts";
 
@@ -7,6 +10,7 @@ export const sessionKey = (session: string) => `${session}-${instanceId}`;
 
 const INTERVAL = 5 * 60_000;
 const STALE_AFTER = 10 * 60_000;
+const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
 
 type Window = { name: string; remaining?: number; display?: string; text?: boolean; unlimited?: boolean; balance?: number; amount?: number; limit?: number; unit?: string; resetsAt?: string };
 type Card = { provider: string; name: string; kind: string; user?: string; alias?: string; from?: string; plan?: string; windows: Window[]; balance?: string; readAt?: string; error?: string };
@@ -56,7 +60,7 @@ function stale(card: Card, now: number): boolean {
 	return !Number.isFinite(time) || time > now || now - time >= STALE_AFTER;
 }
 function extraUsage(card: Card, w: Window): boolean {
-	return card.provider === "claude" && w.name === "Usage credits";
+	return card.provider.split("/").at(-1) === "claude" && w.name === "Usage credits";
 }
 function windowValue(card: Card, w: Window): string {
 	if (extraUsage(card, w)) return w.amount !== undefined && w.limit !== undefined ? `${w.amount} / ${w.limit}${w.unit ? ` ${w.unit}` : ""} used` : "unknown";
@@ -78,7 +82,7 @@ export function details(cards: Card[], failed: boolean, now = Date.now()): strin
 		return `${index + 1}. ${label(card)}${state ? ` (${state})` : ""}\n${windows.join("\n")}\n  Read: ${card.readAt || "unknown"}`;
 	}).join("\n\n"));
 }
-type Route = { id: number; asked: string; model: string; served: string; tries: string[]; done: boolean; status: number; account?: string };
+type Route = { id: number; asked: string; model: string; served: string; tries: string[]; done: boolean; status: number; started: number; duration: number; account?: string; quotaProvider?: string };
 
 function routeDetails(route?: Route): string {
 	return maskEmails(route
@@ -95,7 +99,9 @@ function resetTime(reset: number, now: number): string {
 
 export function footer(cards: Card[], failed: boolean, now = Date.now(), selected?: string, route?: Route): { quota: string; model: string } {
 	const routedProvider = route?.model.split("/")[0];
-	const matches = route?.done && route.status >= 200 && route.status < 300 && route.account ? cards.filter((card) => card.user === route.account && !card.from && card.kind === "subscription" && card.provider === routedProvider) : [];
+	// A relayed route matches the relay's imported card, such as `vps/claude`; a direct route matches a local card.
+	const quotaProvider = route?.quotaProvider || routedProvider;
+	const matches = route && successful(route) && route.account ? cards.filter((card) => card.user === route.account && Boolean(card.from) === Boolean(route.quotaProvider) && card.kind === "subscription" && card.provider === quotaProvider) : [];
 	const card = matches.length === 1 ? matches[0] : undefined;
 	const group = selected?.match(/(?:^|\/)group\/(.+)$/)?.[1];
 	const name = group ? `${group} group` : selected || route?.asked || "Magpie";
@@ -112,7 +118,11 @@ export function footer(cards: Card[], failed: boolean, now = Date.now(), selecte
 	return { quota: maskEmails(`${account} · ${quota}${old ? " · stale" : ""}`), model: maskEmails(model) };
 }
 
-async function readRoute(url: string, session: string, signal: AbortSignal, headers?: HeadersInit): Promise<Route | undefined> {
+function successful(route: Route): boolean {
+	return route.done && route.status >= 200 && route.status < 300;
+}
+
+async function loadRoute(url: string, session: string, signal: AbortSignal, headers?: HeadersInit): Promise<Route | undefined> {
 	const target = new URL("/v1/magpie/route", url);
 	target.searchParams.set("session", session);
 	const response = await fetch(target, { signal, headers, redirect: "error" });
@@ -120,8 +130,10 @@ async function readRoute(url: string, session: string, signal: AbortSignal, head
 	const data = await response.json() as { session?: unknown; route?: any };
 	const r = data.route;
 	if (data.session !== session || !r || !Number.isSafeInteger(r.id) || r.id <= 0 || !Array.isArray(r.tries)) return undefined;
-	const route: Route = { id: r.id, asked: identity(r.asked), model: identity(r.model), served: safe(r.served), tries: r.tries.map((t: any) => safe(t?.model)).filter(Boolean), done: r.done === true, status: typeof r.status === "number" ? r.status : 0 };
-	if (!route.done || route.status < 200 || route.status >= 300) return route;
+	return { id: r.id, asked: identity(r.asked), model: identity(r.model), served: safe(r.served), tries: r.tries.map((t: any) => safe(t?.model)).filter(Boolean), done: r.done === true, status: typeof r.status === "number" ? r.status : 0, started: Date.parse(safe(r.time)), duration: typeof r.ms === "number" ? r.ms : 0 };
+}
+
+async function readAccount(url: string, session: string, route: Route, signal: AbortSignal, headers?: HeadersInit): Promise<string | undefined> {
 	const usage = new URL("/v1/magpie/usage/requests", url);
 	usage.searchParams.set("period", "all");
 	usage.searchParams.set("route", String(route.id));
@@ -134,10 +146,38 @@ async function readRoute(url: string, session: string, signal: AbortSignal, head
 			const body = await page.json() as { rows?: any; total?: unknown };
 			if (!Array.isArray(body.rows) || typeof body.total !== "number") break;
 			const row = body.rows.find((row: any) => row.route_id === route.id && row.session === session && row.provider === route.model.split("/")[0] && (row.model === route.model || row.model === route.model.slice(route.model.indexOf("/") + 1)) && !row.source && row.status >= 200 && row.status < 300);
-			if (row) { route.account = identity(row.providerAccount) || undefined; break; }
+			if (row) return identity(row.providerAccount) || undefined;
 			if (offset + body.rows.length >= body.total || !body.rows.length) break;
 		}
 	} catch { /* Route remains useful when usage is unavailable. */ }
+}
+
+// A local `remote-magpie` provider sends the request to another gateway, which alone records the serving account.
+async function readRelay(relay: string, session: string, route: Route, signal: AbortSignal): Promise<void> {
+	try {
+		const config = JSON.parse(await readFile(join(homedir(), ".config", "magpie", "providers.json"), { encoding: "utf8", signal })) as { providers?: unknown };
+		const remote = Array.isArray(config.providers) ? config.providers.find((p: any) => p?.id === relay && p.preset === "remote-magpie") : undefined;
+		if (typeof remote?.chat !== "string" || typeof remote.key !== "string" || !remote.key) return;
+		const address = new URL(remote.chat);
+		if (!/^https?:$/.test(address.protocol) || address.username || address.password) return;
+		const headers = { authorization: `Bearer ${remote.key}` };
+		const inner = await loadRoute(address.origin, session, signal, headers);
+		// The relay keeps only the session's latest route. It must be the same reply and fall inside this request.
+		const delay = inner ? inner.started - route.started : NaN;
+		if (!inner || !successful(inner) || !route.served || inner.served !== route.served || !(delay >= -2_000 && delay <= route.duration + 2_000)) return;
+		const provider = inner.model.split("/")[0];
+		if (!provider || provider === "group" || !inner.model.includes("/")) return;
+		const account = await readAccount(address.origin, session, inner, signal, headers);
+		if (account) { route.quotaProvider = `${relay}/${provider}`; route.account = account; }
+	} catch { /* Keep the outer route when the relay lookup fails. */ }
+}
+
+async function readRoute(url: string, session: string, signal: AbortSignal, headers?: HeadersInit): Promise<Route | undefined> {
+	const route = await loadRoute(url, session, signal, headers);
+	if (!route || !successful(route)) return route;
+	route.account = await readAccount(url, session, route, signal, headers);
+	// A relayed route names the relay and the remote route, such as `vps/claude/opus-5.5`.
+	if (!route.account && route.model.split("/").length > 2 && LOOPBACK.includes(new URL(url).hostname)) await readRelay(route.model.split("/")[0], session, route, signal);
 	return route;
 }
 
@@ -189,7 +229,7 @@ export default function (pi: ExtensionAPI) {
 				let output: string;
 				const model = ctx.model;
 				const target = model?.provider === "magpie" && model.baseUrl ? new URL(model.baseUrl) : undefined;
-				const remote = target && !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname);
+				const remote = target && !LOOPBACK.includes(target.hostname);
 				if (remote && model) {
 					if (!/^https?:$/.test(target.protocol)) throw new Error("Invalid gateway protocol");
 					const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
@@ -197,7 +237,7 @@ export default function (pi: ExtensionAPI) {
 					const headers = new Headers();
 					for (const [key, value] of Object.entries(auth.headers ?? {})) if (value !== null) headers.set(key, value);
 					if (auth.apiKey && !headers.has("authorization")) headers.set("authorization", `Bearer ${auth.apiKey}`);
-					const response = await fetch(new URL(`/v1/magpie/quotas${force ? "" : "?kept=1"}`, target.origin), { headers, redirect: "error", signal: AbortSignal.any([current.signal, AbortSignal.timeout(force ? 20_000 : 5_000)]) });
+					const response = await fetch(new URL("/v1/magpie/quotas", target.origin), { headers, redirect: "error", signal: AbortSignal.any([current.signal, AbortSignal.timeout(20_000)]) });
 					if (!response.ok) throw new Error("Quota unavailable");
 					output = JSON.stringify((await response.json()).data);
 					if (current.signal.aborted || !active) return;
@@ -211,13 +251,14 @@ export default function (pi: ExtensionAPI) {
 						const status = JSON.parse(output);
 						if (!status.running || typeof status.url !== "string") throw new Error("Magpie gateway unavailable");
 						const address = new URL(status.url);
-						if (!/^https?:$/.test(address.protocol) || !["127.0.0.1", "localhost", "[::1]"].includes(address.hostname)) throw new Error("Gateway is not local");
+						if (!/^https?:$/.test(address.protocol) || !LOOPBACK.includes(address.hostname)) throw new Error("Gateway is not local");
 						gateway = address.origin;
 					}
 				} else output = "";
+				// The kept report can be empty and never advances. A plain read reuses a reading under a minute old.
 				if (!force && !remote) {
-					const response = await fetch(new URL("/v1/magpie/quotas?kept=1", gateway), { signal: AbortSignal.any([current.signal, AbortSignal.timeout(5_000)]) });
-					if (!response.ok) throw new Error("Cached quota unavailable");
+					const response = await fetch(new URL("/v1/magpie/quotas", gateway), { signal: AbortSignal.any([current.signal, AbortSignal.timeout(20_000)]) });
+					if (!response.ok) throw new Error("Quota unavailable");
 					output = JSON.stringify((await response.json()).data);
 				}
 				const next = parseCards(output);
