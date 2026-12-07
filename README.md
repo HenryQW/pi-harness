@@ -7,16 +7,24 @@ Pi extensions for pull requests, subagents, memory, Herdr panes, and other agent
 
 ## Install
 
+The installer sets up Pi with one terminal multiplexer: Herdr (the default) or Rex.
+
 ```sh
+# Herdr
 curl -fsSL https://pi.henry.wang/install.sh | sh
+
+# Rex
+curl -fsSL https://pi.henry.wang/install.sh | sh -s -- --rex
 ```
 
 The installer does these steps:
 
-1. Installs Pi and Herdr if they are missing, and stops if a version is below the minimum.
+1. Installs Pi and the selected multiplexer if they are missing, and stops if a version is below the minimum.
 2. Shows the installed Pi and Herdr versions and asks before it updates either tool.
 3. Asks which extensions to install: all (the default), a selection, or none.
 4. Installs the selected extensions from npm.
+
+Rex updates through its app or the system package manager, so the installer only checks its minimum version. On macOS, install the [Rex app](https://www.superlogical.com/rex/download) and open it one time before you run the installer. On Linux, the installer runs the Rex install script.
 
 Without an interactive terminal, the installer installs all extensions and does not update Pi or Herdr.
 
@@ -24,6 +32,8 @@ Without an interactive terminal, the installer installs all extensions and does 
 | --- | --- |
 | `--all` | Install all extensions without a prompt. |
 | `--update` | Approve available Pi and Herdr updates without a prompt. |
+| `--herdr` | Use Herdr. This is the default. |
+| `--rex` | Use Rex instead of Herdr. |
 
 ```sh
 curl -fsSL https://pi.henry.wang/install.sh | sh -s -- --update
