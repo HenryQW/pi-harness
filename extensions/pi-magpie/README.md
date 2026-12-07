@@ -38,9 +38,9 @@ A manual refresh asks Magpie for a new report; Magpie can return a cached readin
 
 ### Groups out of quota
 
-A routing group stops serving when every member is out of quota or at its Magpie usage cap. A cap can stop a group while the provider still has quota left. Magpie does not report caps or group members to a gateway key that is not an admin. The extension learns this from the gateway's answer.
+A routing group stops serving when every member is out of quota or at its Magpie usage cap. A cap can stop a group while the provider still has quota left. Magpie does not report caps or group members to a gateway key that is not an admin. For that reason, the extension learns this from the gateway's answer.
 
-When a group route answers HTTP 402 or 429, the extension turns the group off in this Pi process. The footer shows `group out of quota, off ~15m (HTTP 429)`. `/magpie-model` lists the group with the same state and does not select it. The group turns on again after the `Retry-After` time, which is from 15 minutes to 7 days. A successful answer or recheck also turns it on. Other errors do not turn a group off.
+When a group route answers HTTP 402 or 429, the extension turns the group off in this Pi process. The footer shows `group out of quota, off ~15m (HTTP 429)`. `/magpie-model` lists the group with the same state and does not select it. The group turns on again after the `Retry-After` time, kept between 15 minutes and 7 days. A successful answer or a successful recheck also turns it on. Other errors do not turn a group off.
 
 `/magpie-groups recheck` sends one streamed request with at most 16 output tokens to each group, and cancels it when the status arrives. A group that has quota can use a few tokens. A probe that fails for another reason, such as HTTP 404 or a timeout, shows `not checked` and keeps the earlier state.
 
