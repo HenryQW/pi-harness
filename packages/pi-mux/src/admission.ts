@@ -7,6 +7,7 @@ interface AdmissionHost {
 	on(event: "tool_call", handler: (event: { toolName: string; toolCallId: string; input: unknown }, ctx: { cwd: string }) => Promise<{ block: true; reason: string } | undefined>): unknown;
 	on(event: "tool_result" | "tool_execution_end", handler: (event: { toolCallId: string }) => void): unknown;
 	on(event: "session_start" | "session_shutdown", handler: () => void): unknown;
+	getAllTools?(): readonly { name: string; annotations?: { readOnlyHint?: boolean } }[];
 }
 const CHANNEL = "pi-herdr:checkout-admission";
 type Gate = { block: true; reason: string } | undefined;
@@ -25,8 +26,15 @@ const directWorkflow = (owner: string | undefined) => {
 // Main tools run from the session checkout, so admission cannot trust a path or project named in their input.
 const scopeNote = (owner: string | undefined) => ` This block covers every Main tool except read-only tools, whatever path or project its input names, because Main tools run from this checkout.${directWorkflow(owner) ? ` If that direct workflow should end (for example, its result never arrived), call delegate_task with {"mode":"cancel","id":"${directWorkflow(owner)}"} to stop its workers and release the reservation.` : ""}`;
 
-export function checkoutToolCanWrite(toolName: string, input: unknown, directCanWrite: (input: unknown) => boolean): boolean {
-	return toolName === "delegate_task" ? directCanWrite(input) : !MAIN_NON_WRITING_TOOLS.has(toolName);
+export function checkoutToolCanWrite(toolName: string, input: unknown, directCanWrite: (input: unknown) => boolean,
+	readOnly: (toolName: string) => boolean = () => false,
+): boolean {
+	return toolName === "delegate_task" ? directCanWrite(input) : !MAIN_NON_WRITING_TOOLS.has(toolName) && !readOnly(toolName);
+}
+
+/** A tool whose author declares `readOnlyHint` does not modify its environment, so it cannot write a checkout. */
+export function readOnlyTool(host: Pick<AdmissionHost, "getAllTools">): (toolName: string) => boolean {
+	return (toolName) => host.getAllTools?.().find((tool) => tool.name === toolName)?.annotations?.readOnlyHint === true;
 }
 
 export async function checkoutKey(pi: Pick<AdmissionHost, "exec">, ctx: { cwd: string }): Promise<string> {
@@ -84,7 +92,7 @@ function createAdmission() {
 	const refresh = async (keys: readonly string[]) => { for (const guard of guards.values()) await guard(keys); };
 	const admit = async (event: { toolName: string; toolCallId: string; input: unknown }, ctx: { cwd: string }, host: AdmissionHost): Promise<Gate> => {
 		const direct = event.toolName === "delegate_task";
-		if (event.toolName === "background_command" || !checkoutToolCanWrite(event.toolName, event.input, directCanWrite)) return;
+		if (event.toolName === "background_command" || !checkoutToolCanWrite(event.toolName, event.input, directCanWrite, readOnlyTool(host))) return;
 		if (direct && replacing) return { block: true, reason: "Session replacement is pending; direct writes are blocked. If another extension cancelled replacement, reload before delegation." };
 		const call: { direct: boolean; keys?: readonly string[] } = { direct };
 		calls.set(event.toolCallId, call);

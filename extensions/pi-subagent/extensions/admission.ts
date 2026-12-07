@@ -8,7 +8,7 @@ export { registerCheckoutAdmission } from "@henryqw/pi-mux";
 
 const JOURNAL = "subagent-direct-admission";
 // An older installed package must still load this gate instead of failing a named import.
-const checkoutToolCanWrite = herdr.checkoutToolCanWrite ?? ((name: string, input: unknown, direct: (input: unknown) => boolean) =>
+const checkoutToolCanWrite = herdr.checkoutToolCanWrite ?? ((name: string, input: unknown, direct: (input: unknown) => boolean, _readOnly?: (name: string) => boolean) =>
 	name === "delegate_task" ? direct(input) : !["read", "grep", "find", "ffgrep", "fffind", "ls", "codegraph_explore", "subagent_status", "codemode"].includes(name));
 type Record = { version: 1; sessionId: string; taskId: string; token: string; checkouts: string[]; state: "held" | "released";
 	proof?: "not-dispatched" | "unproved" | "stopped"; resources?: unknown[]; release?: "proved" | "user-unproved" | "agent-scanned";
@@ -203,7 +203,7 @@ export function registerDirectAdmission(pi: ExtensionAPI, canWrite: (input: unkn
 	};
 	pi.on("session_start", (_event, ctx) => restore(ctx));
 	pi.on("tool_call", (event, ctx) => {
-		if (!checkoutToolCanWrite(event.toolName, event.input, canWrite)) return;
+		if (!checkoutToolCanWrite(event.toolName, event.input, canWrite, herdr.readOnlyTool?.(pi))) return;
 		if (!initialized && compatible) { try { restore(ctx); } catch { /* Pi swallows lifecycle errors; keep this gate closed. */ } }
 		if (failure) return { block: true, reason: failure };
 	});

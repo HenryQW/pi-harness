@@ -164,3 +164,21 @@ test("recovery receives the exact set and cannot admit a call that settles while
 	(await admission.reserve("next", secondary))();
 	assert.deepEqual(sets, [[root, secondary], [secondary]]);
 });
+
+test("a tool that declares readOnlyHint runs while a direct writer holds the checkout; an undeclared tool stays blocked", async (t) => {
+	const root = await directory(t);
+	const handlers = new Map<string, (...args: any[]) => any>();
+	const host = {
+		on: (event: string, handler: (...args: any[]) => any) => handlers.set(event, handler),
+		exec: async () => ({ code: 0, stdout: `${root}\n` }),
+		getAllTools: () => [{ name: "web_search", annotations: { readOnlyHint: true } }, { name: "notes", annotations: { readOnlyHint: false } }],
+	};
+	const hold = registerCheckoutAdmission(host, () => true);
+	const call = (id: string, toolName: string) => handlers.get("tool_call")!({ toolCallId: id, toolName, input: {} }, { cwd: root });
+	assert.equal(await call("writer", "delegate_task"), undefined);
+	const release = hold("writer");
+	assert.equal(await call("search", "web_search"), undefined);
+	assert.match((await call("notes", "notes")).reason, /admitted direct writer \(writer\)/);
+	assert.match((await call("bash", "bash")).reason, /admitted direct writer \(writer\)/);
+	release();
+});
