@@ -28,13 +28,17 @@ The extension warns once when a fresh quota window falls below 25 percent. One w
 | `/magpie-quota` | command | Show all cards, windows, balances, and reading times. |
 | `/magpie-quota refresh` | command | Ask Magpie for a new quota report and show it. |
 
-Pi asks Magpie for a quota report at session start and every five minutes. Magpie reuses a reading less than one minute old and asks providers for the others. It reads the session route after a provider response and at the end of a turn. It checks again while a route is active and briefly after it ends. It sends a process-specific session identifier in `X-Magpie-Session` for Magpie requests. It reads the usage log by route to identify the account; it does not use global last-served data. Route and usage reads do not ask providers for quota.
+Pi asks Magpie for a quota report at session start and every five minutes. Magpie reuses a reading less than one minute old and asks providers for the others.
+
+It reads the session route after a provider response and at the end of a turn. It checks again while a route is active and briefly after it ends. It sends a process-specific session identifier in `X-Magpie-Session` for Magpie requests. It reads the usage log by route to identify the account; it does not use global last-served data. Route and usage reads do not ask providers for quota.
 
 A manual refresh asks Magpie for a new report; Magpie can return a cached reading. A card is stale when its reading is at least ten minutes old or has no reading time. A failed request keeps the last report and marks it stale.
 
 ## Limits and recovery
 
-Gateway permissions, missing usage records, older Magpie versions, or a route that does not match the selected model can make the route or account unavailable. A remote Magpie provider, such as `vps`, sends a request to another gateway, which alone records the serving account. For a local gateway, the extension reads that provider's address and key from `~/.config/magpie/providers.json`. It then reads the route and usage log of the other gateway, with redirects refused. It accepts the account only when the other gateway's latest session route has the same served model and falls inside the outer request. The footer then shows the imported card, such as `vps/claude`. A remote selected gateway does not get this lookup. Account lookup scans at most 1,000 records for the route. A provider name that differs from its subscription name can prevent a quota card match.
+Gateway permissions, missing usage records, older Magpie versions, or a route that does not match the selected model can make the route or account unavailable. Account lookup scans at most 1,000 records for the route. A provider name that differs from its subscription name can prevent a quota card match.
+
+A remote Magpie provider, such as `vps`, sends a request to another gateway, which alone records the serving account. For a local gateway, the extension reads that provider's address and key from `~/.config/magpie/providers.json`. It then reads the route and usage log of the other gateway, with redirects refused. It accepts the account only when the other gateway's latest session route has the same served model and falls inside the outer request. The footer then shows the imported card, such as `vps/claude`. A remote selected gateway does not get this lookup.
 
 The extension reads the selected model's Magpie gateway. For a remote gateway, it uses the model registry's credentials and refuses redirects. Magpie decides which providers and accounts report quota. Text-only windows and balances are not percentages.
 
