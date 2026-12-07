@@ -527,16 +527,8 @@ Worktree finalization returns one of:
 
 No cleanup path uses `git clean`, force deletion, hidden fallback to Main, or deletion of unproved work. The one exception is user-confirmed discard: after the user selects **Close and delete worktrees (discard work)** in `/subagent` and confirms, it force-removes the reviewed owned worktrees.
 
-### Moving delegation from Billion Context
+### Direct delegation
 
 Use `delegate_task` with the fields `role`, `name`, `task`, and `access`. Use one request for independent tasks. Use `chain` when a later worker needs the preceding answer. Keep small mechanical operations in Main.
 
-| Previous agent | Pi Subagent role |
-| --- | --- |
-| researcher | scout |
-| worker | implementer |
-| reviewer | reviewer |
-| planner | planner |
-| oracle | oracle |
-
-An explicit `modelClass` selects the profile for one launch. Otherwise the Role's frontmatter and its native task assignment apply. A built-in Role inherits its previous Billion Context profile assignment when no native assignment exists. For continued work, use the returned worker reference in `continueFrom`. A workflow ID identifies a request for cancellation. A private session path provides evidence.
+An explicit `modelClass` selects the profile for one launch. Otherwise the Role's frontmatter and its native task assignment apply. For continued work, use the returned worker reference in `continueFrom`. A workflow ID identifies a request for cancellation. A private session path provides evidence.

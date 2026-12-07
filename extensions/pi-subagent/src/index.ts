@@ -429,19 +429,16 @@ function applyRoleDefaults(role: Role, defaults: RoleDefaults): Role {
 
 // Built-in Roles resolved from the package-shipped Markdown relative to this module.
 const BUILTIN_ROLE_NAMES = ["implementer", "reviewer", "scout", "planner", "oracle"] as const;
-const previousRoleNames = { implementer: "worker", reviewer: "reviewer", scout: "researcher", planner: "planner", oracle: "oracle" } as const;
 export const DIRECT_ROLE_TASKS = BUILTIN_ROLE_NAMES.map((role) => ({
 	role, id: `pi-subagent/${role}`, label: `Delegate ${role}`, purpose: `Select the direct ${role} worker route.`,
 	defaultProfile: role === "scout" ? "fast" : "balanced",
 } as const satisfies ModelTask & { role: BuiltinRoleName }));
 
-/** Reuse an existing role assignment during cutover. Native assignments take priority in the route resolver. */
-export function directRoleTask(role: string, agentDir = getAgentDir()): ModelTask {
+/** The Model Task of a built-in Role, or the generic delegate task for a custom Role. */
+export function directRoleTask(role: string): ModelTask {
 	const task = DIRECT_ROLE_TASKS.find((candidate) => candidate.role === role);
 	if (!task) return DELEGATE_TASK;
-	const { tasks } = loadTaskModelsConfig(agentDir).value;
-	const inherited = tasks[`billion-context/acp-${previousRoleNames[task.role]}`];
-	return { id: task.id, label: task.label, purpose: task.purpose, defaultProfile: inherited ?? task.defaultProfile };
+	return { id: task.id, label: task.label, purpose: task.purpose, defaultProfile: task.defaultProfile };
 }
 export type BuiltinRoleName = (typeof BUILTIN_ROLE_NAMES)[number];
 

@@ -950,11 +950,6 @@ test("discovers registered model tasks in either load order", async () => {
 							"frontier · not configured",
 							"ultra · not configured",
 							"fav · not configured",
-							"Delegate oracle · billion-context/acp-oracle · balanced",
-							"Delegate planner · billion-context/acp-planner · balanced",
-							"Delegate researcher · billion-context/acp-researcher · fast",
-							"Delegate reviewer · billion-context/acp-reviewer · balanced",
-							"Delegate worker · billion-context/acp-worker · balanced",
 							"Example review · pi-example/review · fast",
 						]);
 						return undefined;

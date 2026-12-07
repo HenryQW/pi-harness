@@ -273,13 +273,9 @@ test("roleDefaults merge into every Role first and deduplicate", async (t) => {
 });
 
 
-test("direct role routes inherit prior assignments without loading a delegate extension", async (t) => {
-	const dir = await isolatedAgentDir(t);
-	const config = join(dir, "config", "pi-task-models");
-	await mkdir(config, { recursive: true });
-	await writeFile(join(config, "config.json"), JSON.stringify({ profiles: {}, tasks: { "billion-context/acp-worker": "fav" } }));
-	assert.equal(directRoleTask("implementer", dir).defaultProfile, "fav");
-	assert.equal(directRoleTask("implementer", dir).id, "pi-subagent/implementer");
-	assert.equal(directRoleTask("scout", dir).defaultProfile, "fast");
-	assert.equal(directRoleTask("custom", dir).id, "pi-subagent/delegateTask");
+test("direct role routes use native task ids and defaults", () => {
+	assert.equal(directRoleTask("implementer").defaultProfile, "balanced");
+	assert.equal(directRoleTask("implementer").id, "pi-subagent/implementer");
+	assert.equal(directRoleTask("scout").defaultProfile, "fast");
+	assert.equal(directRoleTask("custom").id, "pi-subagent/delegateTask");
 });
