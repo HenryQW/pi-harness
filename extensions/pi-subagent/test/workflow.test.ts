@@ -446,6 +446,9 @@ test("isolation worktree is a request option for single and tasks writers only",
 	assert.throws(() => parseWorkflow({ tasks: [delegation()], isolation: "worktree" }), /requires at least one task with access "write"/);
 	assert.throws(() => parseWorkflow({ ...delegation(), isolation: "worktree" }), /requires at least one task with access "write"/);
 	assert.throws(() => parseWorkflow({ ...writer, isolation: "branch" }), /declared tool schema/);
+	const named = (name: string, dependsOn?: string[]) => ({ ...writer, name, ...(dependsOn ? { dependsOn } : {}) });
+	assert.equal(parseWorkflow({ tasks: [named("A"), named("B", ["A"])], isolation: "worktree" }).isolation, "worktree");
+	assert.throws(() => parseWorkflow({ tasks: [named("A"), named("B"), named("C", ["A", "B"])], isolation: "worktree" }), /writer C depends on more than one writer/);
 	assert.ok(Check(DelegateTaskParameters, { mode: "direct", ...writer, isolation: "worktree" }));
 });
 

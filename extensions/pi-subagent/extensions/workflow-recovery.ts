@@ -305,9 +305,9 @@ export function createWorkflowRecovery(report: (message: string) => void) {
 							const entries: WorkflowTransportEntry[] = j.workflow.delegations.map((d, index) => {
 								const step = j.steps[index]!;
 								const prior = recovered.get(index);
-								return { ...prior, id: `${id}:${index}`, index, name: d.name, role: d.role,
+								return { ...prior, id: `${id}:${index}`, index, name: d.name, role: d.role, ...(step.worktree ? { worktree: step.worktree } : {}),
 									status: step.state === "succeeded" ? "succeeded" : step.state === "failed" || step.state === "started" ? "rejected" : "skipped",
-									...(prior ? {} : step.state === "succeeded" ? { assistantOutput: bounded(step.output ?? "", share), ...(step.answerFile ? { answerFile: step.answerFile } : {}) } : { failure: `${step.state === "started" ? "Interrupted worker or check; termination is unproved and it was not replayed." : step.output ?? "No eligible unstarted read; inspect prerequisite and admission evidence."}${step.worktree ? ` Worktree retained: ${step.worktree.path} · branch ${step.worktree.branch}.` : ""}` }) };
+									...(prior ? {} : step.state === "succeeded" ? { assistantOutput: bounded(step.output ?? "", share), ...(step.answerFile ? { answerFile: step.answerFile } : {}) } : { failure: `${step.state === "started" ? "Interrupted worker or check; termination is unproved and it was not replayed." : step.output ?? "No eligible unstarted read; inspect prerequisite and admission evidence."}` }) };
 							});
 							const formatted = formatWorkflowResult(j.workflow.mode, entries);
 							const blocked = j.steps.some((step) => step.state === "pending") ? "Some steps remain unstarted: their prerequisites, saved answer completeness, or writer admission do not permit automatic dispatch. Inspect the journal.\n" : "";

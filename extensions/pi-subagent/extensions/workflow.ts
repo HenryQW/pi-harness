@@ -204,6 +204,11 @@ export function parseWorkflow(value: unknown): ParsedWorkflow {
 		if (mode === "chain") throw new Error('isolation "worktree" is not available for chain; use tasks with dependsOn for ordered writers.');
 		if (input.repositories) throw new Error('isolation "worktree" is not available with repositories; it isolates writers of the current checkout only.');
 		if (!hasWriter(workflow)) throw new Error('isolation "worktree" requires at least one task with access "write"; readers already share the checkout.');
+		// A dependent writer starts from its prerequisite writer's branch, so it can have only one.
+		const writers = new Set(workflow.delegations.filter(({ access }) => access === "write").map(({ name }) => name));
+		for (const task of workflow.delegations) {
+			if (task.access === "write" && (task.dependsOn ?? []).filter((name) => writers.has(name)).length > 1) throw new Error(`isolation "worktree": writer ${task.name} depends on more than one writer; it can start from only one writer's branch.`);
+		}
 		workflow.isolation = input.isolation;
 	}
 	if (input.repositories) {

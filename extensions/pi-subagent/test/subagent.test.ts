@@ -541,7 +541,7 @@ async function nativeEnvironment(run: (agentDir: string) => Promise<void>) {
 	try {
 		await environment(async (agentDir) => {
 			await writeWorkerRole(agentDir);
-			await writeFile(process.argv[1]!, `import { appendFileSync, fstatSync, readFileSync, writeFileSync } from "node:fs";
+			await writeFile(process.argv[1]!, `import { appendFileSync, fstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { corrected, dependentAnswer } from ${JSON.stringify(new URL("./fixtures/prerequisite-answers.ts", import.meta.url).href)};
 const args = process.argv.slice(2);
@@ -571,8 +571,10 @@ if (prompt.includes("span-log")) {
 if (prompt.includes("delay-worker")) await new Promise(resolve => setTimeout(resolve, 10000));
 if (prompt.includes("short-delay")) await new Promise(resolve => setTimeout(resolve, 400));
 if (prompt.includes("span-log")) appendFileSync(${JSON.stringify(join(agentDir, "spans.log"))}, "end\\n");
+if (prompt.includes("ignored-file")) { writeFileSync(".gitignore", "deps/\\n"); mkdirSync("deps"); writeFileSync("deps/installed.txt", "ignored"); }
 if (prompt.includes("commit-worktree") || prompt.includes("dirty-worktree")) writeFileSync("feature-" + id + ".txt", "changed");
 if (prompt.includes("commit-worktree")) { execFileSync("git", ["add", "-A"]); execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "feat: worktree change"]); }
+if (prompt.includes("leftover-worktree")) writeFileSync("leftover-" + id + ".txt", "uncommitted");
 appendFileSync(file, JSON.stringify({ type: "message", id, parentId: null, message: { role: "user", content: [{ type: "text", text: prompt }] } }) + "\\n");
 appendFileSync(file, JSON.stringify({ type: "message", id: id + "a", parentId: id, message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" } }) + "\\n");
 const cacheRead = prompt.includes("correct-marker") ? 100 : 0;
@@ -867,17 +869,19 @@ test("worktree writers run in parallel, commit on their own branches, and leave 
 		app.ctx.mode = "print";
 		await app.handlers.get("session_start")!({}, app.ctx);
 		const params = { mode: "direct", isolation: "worktree", tasks: [
-			{ role: "worker", name: "One", task: "commit-worktree span-log", access: "write" },
+			{ role: "worker", name: "One", task: "commit-worktree span-log ignored-file", access: "write" },
 			{ role: "worker", name: "Two", task: "commit-worktree span-log", access: "write" },
 			{ role: "worker", name: "Reader", task: "span-log", access: "read" },
 			{ role: "worker", name: "Dirty", task: "dirty-worktree", access: "write" },
+			{ role: "worker", name: "Leftover", task: "commit-worktree leftover-worktree", access: "write" },
+			{ role: "worker", name: "Next", task: "commit-worktree", access: "write", dependsOn: ["One"] },
 		] };
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "worktrees", toolName: "delegate_task", input: params }, app.ctx), undefined);
 		const result = await app.tool.execute("worktrees", params, undefined, undefined, app.ctx);
 		app.handlers.get("tool_result")!({ toolCallId: "worktrees" });
 		const text = result.content[0].text;
 		const entries = result.details.entries;
-		assert.deepEqual(entries.map((entry: any) => entry.status), ["succeeded", "succeeded", "succeeded", "rejected"], text);
+		assert.deepEqual(entries.map((entry: any) => entry.status), ["succeeded", "succeeded", "succeeded", "rejected", "rejected", "succeeded"], text);
 		const spans = (await readFile(join(agentDir, "spans.log"), "utf8")).trim().split("\n");
 		assert.deepEqual(spans.slice(0, 3), ["start", "start", "start"], "both worktree writers and the reader overlap");
 		for (const entry of entries.slice(0, 2)) {
@@ -893,11 +897,17 @@ test("worktree writers run in parallel, commit on their own branches, and leave 
 		const dirty = entries[3].worktree;
 		assert.ok(text.includes(`made no commit and left uncommitted changes in ${dirty.path} (branch ${dirty.branch})`), text);
 		assert.ok(existsSync(join(dirty.path, ".git")), "a rejected worktree is retained");
+		assert.ok(existsSync(join(entries[0].worktree.path, "deps", "installed.txt")), "an ignored file does not fail a writer");
+		const leftover = entries[4].worktree;
+		assert.ok(text.includes(`Worktree writer left uncommitted changes in ${leftover.path} (branch ${leftover.branch})`), text);
+		const next = entries[5].worktree;
+		assert.equal(next.baseCommit, git("rev-parse", entries[0].worktree.branch), "a dependent writer starts from its prerequisite writer's branch");
+		assert.equal(git("rev-list", "--count", `${head}..${next.branch}`), "2");
 		assert.equal(git("rev-parse", "HEAD"), head);
 		assert.equal(git("status", "--porcelain", "--untracked-files=all"), "", "Main's checkout stays clean");
 		assert.equal(app.sessionEntries.some(({ customType }) => customType === "subagent-direct-admission"), false, "worktree writers hold no checkout admission");
 		const records = app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native").map(({ data }) => data);
-		assert.deepEqual(records.filter((record) => record.worktree).map((record) => record.worktree.branch).sort(), [entries[0], entries[1], entries[3]].map((entry: any) => entry.worktree.branch).sort());
+		assert.deepEqual(records.filter((record) => record.worktree).map((record) => record.worktree.branch).sort(), [entries[0], entries[1], entries[3], entries[4], entries[5]].map((entry: any) => entry.worktree.branch).sort());
 		assert.match(await readFile(records.find((record) => record.worktree)!.sessionFile, "utf8"), /Worktree writer: you work in a fresh Git worktree/);
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined);
 		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });

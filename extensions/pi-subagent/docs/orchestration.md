@@ -148,7 +148,7 @@ A direct request can set `"isolation": "worktree"`. The option applies to `singl
 
 Each writer in the request becomes a worktree writer. Before launch, the extension creates `<primary repository>/.worktrees/subagent-<name>-<hex>` on branch `pi-subagent/subagent-<name>-<hex>` from the `HEAD` of Main's checkout. It keeps `.worktrees/` out of Git status. The worker and its acceptance checks run in the worktree. A correction turn uses the same worktree. Readers keep Main's checkout.
 
-A worktree writer holds no checkout admission. Worktree writers, readers, and other worktree writers run together, up to `maxSubagents`. `dependsOn` order still applies. Main and other direct writers can use the checkout while a worktree writer runs. `/subagent` can stop one worktree writer.
+A worktree writer holds no checkout admission. Worktree writers, readers, and other worktree writers run together, up to `maxSubagents`. `dependsOn` order still applies. A writer that depends on another writer starts from that writer's branch, so it sees its commits. Such a writer can depend on one writer only. Cherry-pick the prerequisite branch first. Main and other direct writers can use the checkout while a worktree writer runs. `/subagent` can stop one worktree writer.
 
 The task packet tells the worker to commit all intended changes on its branch. It must not push, switch branch, or touch Main's checkout. Ignored files, such as `node_modules`, are absent from a new worktree. The worker installs them when its checks need them.
 

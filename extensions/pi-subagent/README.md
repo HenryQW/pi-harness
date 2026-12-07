@@ -42,7 +42,7 @@ A writer can correct one failed check if the workflow has corrections left. Set 
 
 ### Worktree writers
 
-Set `isolation` to `"worktree"` to run two or more independent writers in parallel. Each writer works in its own Git worktree on its own branch, created from your `HEAD`. A worktree writer holds no checkout admission, so you can keep working in your checkout.
+Set `isolation` to `"worktree"` to run two or more independent writers in parallel. Each writer works in its own Git worktree on its own branch, created from your `HEAD`. A worktree writer holds no checkout admission, so you can keep working in your checkout. A writer that depends on one other writer through `dependsOn` starts from that writer's branch.
 
 A worktree writer must commit all its changes. The task fails if the branch has no new commit or the worktree has uncommitted changes. The result names the worktree and branch, and gives the `git cherry-pick` command to integrate it. The extension never merges, removes, or deletes a worktree. Ignored files such as `node_modules` are not in a new worktree.
 

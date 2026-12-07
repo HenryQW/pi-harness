@@ -82,7 +82,7 @@ Each command gets a dedicated, unfocused Herdr tab and pane. The extension sends
 
 The complete serialized specification must fit within 65,536 bytes. This limit includes command text, escaped characters, paths, and session data. An invalid or oversized specification is rejected before reservation or publication.
 
-Launch needs a free checkout. A writer keeps checkout admission until termination or non-dispatch is proved, or the user explicitly releases protection through `/commands`. Read jobs release admission after their specification is saved. Existing Main writes and direct subagent writers that hold the checkout block launch. Pi Subagent worktree writers hold no checkout admission and do not block launch. Main reads, command status, and cancellation remain available. This coordination covers the current Pi process and recovered command records, not arbitrary external writers or other Pi processes.
+Launch needs a free checkout. A writer keeps checkout admission until termination or non-dispatch is proved, or the user explicitly releases protection through `/commands`. Read jobs release admission after their specification is saved. Existing Main writes and direct subagent writers that hold the checkout block launch. Main reads, command status, and cancellation remain available. This coordination covers the current Pi process and recovered command records, not arbitrary external writers or other Pi processes.
 
 An incomplete command specification makes write admission and full-store lists wait for publication, with a bounded lock wait. A valid specification for another checkout needs no publication lock. If the specification stays missing, invalid, or unsafe, writes stay blocked. The extension preserves the record for inspection.
 

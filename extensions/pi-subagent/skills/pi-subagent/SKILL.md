@@ -9,7 +9,7 @@ Use `delegate_task` from Main when delegation saves work or a separate context i
 - Use `access: read` for research. Put filenames in the task and omit `paths`. Read access has no sandbox.
 - Use `access: write` for any possible mutation. State the allowed files, test commands, commit policy, and external permissions. Preserve unrelated changes. Writes take effect immediately.
 - Use `tasks` for independent packets. Reads can run concurrently. Use `dependsOn` with exact task names for prerequisites. Each checkout writer runs alone within its request.
-- For two or more independent writers, set `isolation: "worktree"` on the request. Each writer commits in its own Git worktree and branch, and the writers run in parallel. The result gives a `git cherry-pick` command for each branch. Main integrates and cleans up each branch itself.
+- For two or more independent writers, set `isolation: "worktree"` on the request. Each writer commits in its own Git worktree and branch, and the writers run in parallel. The result gives a `git cherry-pick` command for each branch. A writer with `dependsOn` on one writer starts from that writer's branch; cherry-pick the prerequisite first. Main integrates and cleans up each branch itself.
 - Give a writer `verification` with acceptance `criteria` and `checks`. Each check requires `executable`, `args`, and `timeoutMs`. A definite failure permits one correction.
 - Use `chain` for dependent steps. Insert `{previous}` in a later task to pass the complete prior answer.
 - Omit `repositories` unless selecting existing repositories in a multi-repository workspace. Main never creates worktrees or Herdr tabs itself; set `isolation: "worktree"` for two or more independent writers.

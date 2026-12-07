@@ -977,6 +977,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		let recoveryOutput: string | undefined;
 		// Concurrent `git worktree add` calls would contend for repository locks.
 		let worktreeQueue: Promise<unknown> = Promise.resolve();
+		// A dependent worktree writer starts from its prerequisite writer's branch, which Main has not integrated yet.
+		const worktreesByName = new Map<string, WorktreeInfo>();
 		const result = () => {
 			const formatted = directResult(taskId, ref, workflow.mode, [...states.values()], [], local.recovery);
 			const ownerIndex = (id: string) => entries.find(({ id: entryId }) => id === entryId || id === `${entryId}:correction`)!.index;
@@ -1073,11 +1075,14 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 								// The correction turn reuses the worktree of its writer.
 								if (turnId !== entry.id) return worktree ? { ...prepared, cwd: worktree.cwd } : prepared;
 								if (inWorktree(entry)) {
-									const created = worktreeQueue.then(() => createChildWorktree(ctx.cwd, entry.id, runGit, workerSignal, undefined, [entry.delegation.name]));
+									const base = (entry.delegation.dependsOn ?? []).flatMap((name) => worktreesByName.get(name) ?? [])[0];
+									// taskId is random, so a reused tool call id cannot collide with an existing branch.
+									const created = worktreeQueue.then(() => createChildWorktree(base?.cwd ?? ctx.cwd, `${taskId}:${entry.id}`, runGit, workerSignal, undefined, [entry.delegation.name]));
 									worktreeQueue = created.catch(() => {});
 									const info = await created;
 									if (!info) throw new Error("Worktree writers need a Git repository with a commit at HEAD; no worktree was created.");
 									worktree = info;
+									worktreesByName.set(entry.delegation.name, info);
 									journal?.worktree(entry.index, { path: info.path, branch: info.branch, baseCommit: info.baseCommit });
 									before = await snapshotCheckout(info.cwd).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
 								} else if (selected) {
