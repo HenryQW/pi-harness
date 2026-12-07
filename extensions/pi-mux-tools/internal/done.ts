@@ -1,12 +1,12 @@
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExecResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createHerdrClient, withWorktreeLock } from "@henryqw/pi-mux";
+import { createHerdrClient, createRexClient, inspectRexBlock, isRexRejection, withWorktreeLock } from "@henryqw/pi-mux";
 import { verifyPaneTarget, requiredString } from "./worktree.ts";
 import { absolutePath } from "./repository.ts";
 import { CommandRemovalBlocked, CommandStoreBusy } from "./command-state.ts";
 import { runLockedGit } from "./locked-git.ts";
-import { currentPlace, herdrOnly } from "./mux.ts";
+import { currentPlace } from "./mux.ts";
 
 type SnapshotPane = { tab_id?: unknown; cwd?: unknown };
 type TabEntry = { tab_id?: unknown; workspace_id?: unknown; label?: unknown };
@@ -23,6 +23,7 @@ export default function herdrDoneExtension(pi: ExtensionAPI,
 	pi.on("session_before_switch", advance);
 	pi.on("session_shutdown", advance);
 	const herdr = createHerdrClient<{ cwd: string }>(pi.exec.bind(pi));
+	const rex = createRexClient<{ cwd: string }>(pi.exec.bind(pi));
 
 	const execOrThrow = async (command: string, args: string[], cwd: string): Promise<string> => {
 		const result: ExecResult = await pi.exec(command, args, { cwd });
@@ -41,38 +42,46 @@ export default function herdrDoneExtension(pi: ExtensionAPI,
 			return items.filter(({ value }) => value.startsWith(prefix.trimStart()))
 				.map((item) => ({ ...item, label: item.value, value: prefix.slice(0, prefix.length - prefix.trimStart().length) + item.value }));
 		},
-		description: "Remove the current Herdr worktree and close its workspace tabs",
+		description: "Remove the current worktree and close its Herdr tabs or Rex window",
 		handler: async (args, ctx) => {
 			const option = args.trim();
 			const force = option === "--force" || option === "-f";
 			if (option && !force) throw new Error("Usage: /done [--force|-f]");
-			if (currentPlace()?.kind === "rex") throw new Error(herdrOnly("/done"));
-			if (process.env.HERDR_ENV !== "1") {
-				throw new Error("/done requires the current Pi session inside Herdr (HERDR_ENV=1).");
+			const place = currentPlace();
+			const rexBlock = place?.kind === "rex" ? place.block : undefined;
+			let tabId = "", workspaceId = "", paneId = "";
+			if (!rexBlock) {
+				if (process.env.HERDR_ENV !== "1") {
+					throw new Error("/done requires the current Pi session inside Herdr (HERDR_ENV=1).");
+				}
+				tabId = process.env.HERDR_TAB_ID?.trim() ?? "";
+				if (!tabId) throw new Error("HERDR_TAB_ID is missing.");
+				workspaceId = process.env.HERDR_WORKSPACE_ID?.trim() ?? "";
+				if (!workspaceId) throw new Error("HERDR_WORKSPACE_ID is missing.");
+				paneId = requiredString(process.env.HERDR_PANE_ID, "HERDR_PANE_ID");
 			}
-			const tabId = process.env.HERDR_TAB_ID?.trim();
-			if (!tabId) throw new Error("HERDR_TAB_ID is missing.");
-			const workspaceId = process.env.HERDR_WORKSPACE_ID?.trim();
-			if (!workspaceId) throw new Error("HERDR_WORKSPACE_ID is missing.");
-			const paneId = requiredString(process.env.HERDR_PANE_ID, "HERDR_PANE_ID");
 
 			const generation = lifecycle, sessionId = ctx.sessionManager.getSessionId(), leaf = ctx.sessionManager.getLeafId(), cwd = ctx.cwd;
 			const check = () => {
 				if (generation !== lifecycle || sessionId !== ctx.sessionManager.getSessionId() || leaf !== ctx.sessionManager.getLeafId() || cwd !== ctx.cwd ||
-					process.env.HERDR_ENV !== "1" || process.env.HERDR_TAB_ID?.trim() !== tabId || process.env.HERDR_WORKSPACE_ID?.trim() !== workspaceId || process.env.HERDR_PANE_ID?.trim() !== paneId) {
+					(rexBlock ? (() => { const current = currentPlace(); return current?.kind !== "rex" || current.block !== rexBlock; })() :
+						process.env.HERDR_ENV !== "1" || process.env.HERDR_TAB_ID?.trim() !== tabId || process.env.HERDR_WORKSPACE_ID?.trim() !== workspaceId || process.env.HERDR_PANE_ID?.trim() !== paneId)) {
 					throw new Error("Session, branch, pane, or completion lifecycle changed; reopen /done.");
 				}
 			};
 			if (!force) {
 				if (!ctx.hasUI) throw new Error("/done requires a user interface for confirmation.");
-				const confirmed = await ctx.ui.confirm("Done", "Close its Herdr tabs and remove the current worktree?");
+				const confirmed = await ctx.ui.confirm("Done", rexBlock ? "Close this Rex window and remove the current worktree?" : "Close its Herdr tabs and remove the current worktree?");
 				check();
 				if (!confirmed) return;
 			}
 
 			let target: string | undefined, identity: string | undefined, removalStarted = false;
+			let rexTarget: { sessionId: string; windowId: string } | undefined;
 			const removeOnce = async () => {
 				await ctx.waitForIdle();
+				check();
+				if (rexBlock && !rexTarget) rexTarget = await inspectRexBlock(rex, rexBlock, { cwd });
 				check();
 				const checkout = absolutePath((await execOrThrow("git", ["rev-parse", "--show-toplevel"], ctx.cwd)).replace(/\r?\n$/, ""), "Git checkout");
 				// First record of the NUL-delimited list is always the main worktree;
@@ -94,12 +103,63 @@ export default function herdrDoneExtension(pi: ExtensionAPI,
 					const currentIdentity = JSON.stringify([checkout, mainCheckout, repoKey, parentIsBare]);
 					if (identity !== undefined && identity !== currentIdentity) throw new Error("Checkout identity changed during recovery; reopen /done.");
 					target = checkout; identity = currentIdentity;
-					const paneCwd = await verifyPaneTarget(herdr, ctx.cwd, { workspaceId, tabId, rootPaneId: paneId, checkoutPath: checkout }, { repoRoot: mainCheckout, repoKey }, true);
+					let paneCwd = ctx.cwd;
+					if (rexBlock && rexTarget) {
+						let current: Awaited<ReturnType<typeof inspectRexBlock>>;
+						try { current = await inspectRexBlock(rex, rexBlock, { cwd }); }
+						catch (error) {
+							if (isRexRejection(error)) throw new Error("Rex block moved or closed; reopen /done.", { cause: error });
+							throw error;
+						}
+						if (current.sessionId !== rexTarget.sessionId || current.windowId !== rexTarget.windowId) {
+							throw new Error("Rex block moved or closed; reopen /done.");
+						}
+					} else {
+						paneCwd = await verifyPaneTarget(herdr, ctx.cwd, { workspaceId, tabId, rootPaneId: paneId, checkoutPath: checkout }, { repoRoot: mainCheckout, repoKey }, true);
+					}
 					if ((await execOrThrow("git", ["rev-parse", "--show-toplevel"], paneCwd)).replace(/\r?\n$/, "") !== checkout) {
 						throw new Error("/done pane directory is not in the target linked checkout.");
 					}
 					check();
 					return await guardRemoval(checkout, async (storeDescriptor) => {
+						if (rexTarget) {
+							if (!force) {
+								const listing = await rex.json(["ls", "--json"], { cwd });
+								if (!Array.isArray(listing.sessions)) throw new Error("rex ls returned no sessions.");
+								const blockers: string[] = [];
+								for (const entry of listing.sessions) {
+									const session = (entry as { session_id?: unknown })?.session_id;
+									if (typeof session !== "string" || !session.trim()) throw new Error("rex ls returned an invalid session.");
+									const info = await rex.json(["session", "inspect", session, "--json"], { cwd });
+									if (info.session_id !== session || !Array.isArray(info.windows)) throw new Error("rex session inspect returned no windows.");
+									for (const window of info.windows as Array<{ window_id?: unknown; layers?: unknown }>) {
+										// Blocks in this window close with it, so they do not block removal.
+										if (session === rexTarget.sessionId && window?.window_id === rexTarget.windowId) continue;
+										const layers = Array.isArray(window?.layers) ? window.layers as Array<{ blocks?: unknown }> : [];
+										for (const block of layers.flatMap((layer) => Array.isArray(layer?.blocks) ? layer.blocks as Array<{ block_id?: unknown; label?: unknown }> : [])) {
+											if (typeof block?.block_id !== "string" || !block.block_id) throw new Error("rex session inspect returned an invalid block.");
+											let processes: { foreground?: { cwd?: unknown } | null; ancestors?: unknown };
+											try {
+												processes = await rex.json(["api", "call", "-s", session, "block.method", JSON.stringify({ session_id: session, block_id: block.block_id, method: "process" })], { cwd });
+											} catch (error) {
+												// A block without a terminal process, or one that just closed, cannot use the checkout.
+												if (isRexRejection(error)) continue;
+												throw error;
+											}
+											const directories = [processes.foreground?.cwd, ...(Array.isArray(processes.ancestors) ? processes.ancestors.map((item: { cwd?: unknown }) => item?.cwd) : [])];
+											if (directories.some((path) => typeof path === "string" && (path === checkout || path.startsWith(`${checkout}/`)))) {
+												blockers.push(typeof block.label === "string" && block.label.trim() ? block.label : block.block_id);
+											}
+										}
+									}
+								}
+								if (blockers.length) throw new Error(`Worktree still used by Rex blocks ${blockers.join(", ")}; close them first.`);
+							}
+							check();
+							removalStarted = true;
+							await mutateGit({ operation: "remove", checkout, force, cwd }, [checkoutDescriptor, storeDescriptor]);
+							return [];
+						}
 						let dependentIds: string[] = [];
 						if (!force) {
 							const snapshot = await herdr.json(["api", "snapshot"], { cwd: ctx.cwd });
@@ -177,7 +237,8 @@ export default function herdrDoneExtension(pi: ExtensionAPI,
 				}
 			} finally {
 				// Close this session's tab last, even if sibling cleanup or the parent pull fails.
-				await herdr.run(["tab", "close", tabId], { cwd: tmpdir() });
+				if (rexTarget) await rex.run(["window", "close", "-s", rexTarget.sessionId, rexTarget.windowId], { cwd: tmpdir() });
+				else await herdr.run(["tab", "close", tabId], { cwd: tmpdir() });
 			}
 		},
 	});
