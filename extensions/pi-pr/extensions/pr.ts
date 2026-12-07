@@ -1451,6 +1451,7 @@ export default function pullRequestExtension(
 		description: "Read the readiness of one pull request in this repository's origin by number: verdict ready, wait, or block with reasons, head OID, checks, Codex review gate, and unresolved P0/P1 and other threads. With waitMinutes, keep reading while the verdict is wait and return at the first ready or block verdict, or when the time ends; use this instead of repeated calls. Read-only; never changes the local checkout.",
 		parameters: NamedStatusParameters,
 		executionMode: "sequential",
+		annotations: { readOnlyHint: true },
 		exposure: "model-only",
 		async execute(_id, raw, signal, _update, ctx) {
 			if (!Check(NamedStatusParameters, raw)) throw new Error("Invalid named PR status request");

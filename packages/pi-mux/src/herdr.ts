@@ -1,6 +1,6 @@
 import { withPathLock } from "./path-lock.js";
 export { requestHerdr, HerdrRequestError } from "./socket.js";
-export { checkoutAdmission, checkoutKey, checkoutToolCanWrite, registerCheckoutAdmission, type CheckoutAdmission } from "./admission.js";
+export { checkoutAdmission, checkoutKey, checkoutToolCanWrite, readOnlyTool, registerCheckoutAdmission, type CheckoutAdmission } from "./admission.js";
 
 export interface HerdrExecResult {
 	code: number;
