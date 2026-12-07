@@ -1,16 +1,37 @@
 ---
+interface Installer {
+  key: string;
+  label: string;
+  command: string;
+}
+
 interface Props {
   class?: string;
   id?: string;
-  installCommand?: string;
+  installers?: Installer[];
 }
 
 const {
   class: className = "",
   id = "hero",
-  installCommand = "curl -fsSL https://pi.henry.wang/install.sh | sh",
+  installers = [
+    {
+      key: "herdr",
+      label: "Herdr",
+      command: "curl -fsSL https://pi.henry.wang/install.sh | sh",
+    },
+    {
+      key: "rex",
+      label: "Rex",
+      command: "curl -fsSL https://pi.henry.wang/install.sh | sh -s -- --rex",
+    },
+  ],
 } = Astro.props;
-const statusId = `${id}-copy-status`;
+const installerIds = (key: string) => ({
+  tab: `${id}-install-tab-${key}`,
+  panel: `${id}-install-panel-${key}`,
+  status: `${id}-copy-status-${key}`,
+});
 const benchmarkId = `${id}-benchmark-heading`;
 const comparisonDescriptionId = `${id}-comparison-description`;
 const piTickEnds = [
@@ -69,46 +90,84 @@ const mobileCodexTickX = (index: number) =>
 
     <div class="hero-proof-grid">
       <article class="hero-installer" aria-label="Henry Pi Harness installer">
-        <div class="hero-command-row">
-          <code class="hero-command"
-            ><span class="hero-shell-prompt" aria-hidden="true">$ </span>{
-              installCommand
-            }</code
-          >
-          <button
-            class="hero-copy"
-            type="button"
-            data-copy-command={installCommand}
-            aria-label="Copy installer command"
-            aria-describedby={statusId}
-          >
-            <svg
-              aria-hidden="true"
-              focusable="false"
-              width="14"
-              height="14"
-              viewBox="0 0 14 14"
-              fill="none"
-            >
-              <path
-                d="M4.5 4.5H10.5C11.0523 4.5 11.5 4.94772 11.5 5.5V11.5C11.5 12.0523 11.0523 12.5 10.5 12.5H4.5C3.94772 12.5 3.5 12.0523 3.5 11.5V5.5C3.5 4.94772 3.94772 4.5 4.5 4.5Z"
-                stroke="currentColor"
-                stroke-width="1.25"></path>
-              <path
-                d="M2.5 9.5H2C1.44772 9.5 1 9.05228 1 8.5V2C1 1.44772 1.44772 1 2 1H8.5C9.05228 1 9.5 1.44772 9.5 2V2.5"
-                stroke="currentColor"
-                stroke-width="1.25"
-                stroke-linecap="round"></path>
-            </svg>
-            <span class="sr-only" data-copy-label>COPY</span>
-          </button>
+        <div
+          class="hero-install-tabs"
+          role="tablist"
+          aria-label="Terminal multiplexer"
+        >
+          {
+            installers.map((installer, index) => (
+              <button
+                class="hero-install-tab"
+                type="button"
+                role="tab"
+                id={installerIds(installer.key).tab}
+                aria-selected={index === 0 ? "true" : "false"}
+                aria-controls={installerIds(installer.key).panel}
+                tabindex={index === 0 ? 0 : -1}
+                data-install-tab
+              >
+                {installer.label}
+              </button>
+            ))
+          }
         </div>
-        <p class="hero-copy-status">
-          <span class="hero-spinner" aria-hidden="true">⠋</span>
-          <span id={statusId} data-copy-status aria-live="polite"
-            >One script to install Pi, Herdr, Henry Pi Harness…</span
-          >
-        </p>
+        {
+          installers.map((installer, index) => (
+            <div
+              class="hero-install-panel"
+              role="tabpanel"
+              id={installerIds(installer.key).panel}
+              aria-labelledby={installerIds(installer.key).tab}
+              hidden={index !== 0}
+              data-install-panel
+            >
+              <div class="hero-command-row">
+                <code class="hero-command"
+                  ><span class="hero-shell-prompt" aria-hidden="true">$ </span
+                  >{installer.command}</code
+                >
+                <button
+                  class="hero-copy"
+                  type="button"
+                  data-copy-command={installer.command}
+                  aria-label={`Copy ${installer.label} installer command`}
+                  aria-describedby={installerIds(installer.key).status}
+                >
+                <svg
+                  aria-hidden="true"
+                  focusable="false"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 14 14"
+                  fill="none"
+                >
+                  <path
+                    d="M4.5 4.5H10.5C11.0523 4.5 11.5 4.94772 11.5 5.5V11.5C11.5 12.0523 11.0523 12.5 10.5 12.5H4.5C3.94772 12.5 3.5 12.0523 3.5 11.5V5.5C3.5 4.94772 3.94772 4.5 4.5 4.5Z"
+                    stroke="currentColor"
+                    stroke-width="1.25"></path>
+                  <path
+                    d="M2.5 9.5H2C1.44772 9.5 1 9.05228 1 8.5V2C1 1.44772 1.44772 1 2 1H8.5C9.05228 1 9.5 1.44772 9.5 2V2.5"
+                    stroke="currentColor"
+                    stroke-width="1.25"
+                    stroke-linecap="round"></path>
+                </svg>
+                  <span class="sr-only" data-copy-label>COPY</span>
+                </button>
+              </div>
+              <p class="hero-copy-status">
+                <span class="hero-spinner" aria-hidden="true">⠋</span>
+                <span
+                  id={installerIds(installer.key).status}
+                  data-copy-status
+                  aria-live="polite"
+                  >One script to install Pi, {installer.label}, Henry Pi
+                  Harness…</span
+                >
+              </p>
+            </div>
+          ))
+        }
       </article>
 
       <article
@@ -668,50 +727,92 @@ const mobileCodexTickX = (index: number) =>
           });
         }
 
-        const spinner = scope.querySelector<HTMLElement>(".hero-spinner");
-        if (spinner && !reducedMotion.matches) {
+        const spinners = scope.querySelectorAll<HTMLElement>(".hero-spinner");
+        if (spinners.length && !reducedMotion.matches) {
           let frame = 0;
           spinnerTimer = window.setInterval(() => {
             frame = (frame + 1) % brailleFrames.length;
-            spinner.textContent = brailleFrames[frame];
+            spinners.forEach((spinner) => {
+              spinner.textContent = brailleFrames[frame];
+            });
           }, 100);
         }
 
-        const button = scope.querySelector<HTMLButtonElement>(
-          "[data-copy-command]",
-        );
-        const buttonLabel =
-          scope.querySelector<HTMLElement>("[data-copy-label]");
-        const status = scope.querySelector<HTMLElement>("[data-copy-status]");
-        if (button && buttonLabel && status) {
-          button.addEventListener(
-            "click",
-            async () => {
-              const command = button.dataset.copyCommand;
-              if (!command) {
-                status.textContent =
-                  "Copy failed. The installer command is unavailable.";
-                status.setAttribute("data-error", "true");
-                return;
-              }
-
-              try {
-                if (!navigator.clipboard?.writeText)
-                  throw new Error("Clipboard API unavailable");
-                await navigator.clipboard.writeText(command);
-                buttonLabel.textContent = "Copied";
-                status.textContent = "Copied installer command.";
-                status.removeAttribute("data-error");
-              } catch {
-                buttonLabel.textContent = "COPY";
-                status.textContent =
-                  "Copy failed. Select the command and copy it manually.";
-                status.setAttribute("data-error", "true");
-              }
+        const tabs = [
+          ...scope.querySelectorAll<HTMLButtonElement>("[data-install-tab]"),
+        ];
+        const selectTab = (selected: HTMLButtonElement) => {
+          tabs.forEach((tab) => {
+            const active = tab === selected;
+            tab.setAttribute("aria-selected", String(active));
+            tab.tabIndex = active ? 0 : -1;
+            const panel = document.getElementById(
+              tab.getAttribute("aria-controls") ?? "",
+            );
+            if (panel) panel.hidden = !active;
+          });
+        };
+        tabs.forEach((tab, index) => {
+          tab.addEventListener("click", () => selectTab(tab), {
+            signal: controller.signal,
+          });
+          tab.addEventListener(
+            "keydown",
+            (event) => {
+              const target = {
+                ArrowLeft: tabs[(index - 1 + tabs.length) % tabs.length],
+                ArrowRight: tabs[(index + 1) % tabs.length],
+                Home: tabs[0],
+                End: tabs[tabs.length - 1],
+              }[event.key];
+              if (!target) return;
+              event.preventDefault();
+              selectTab(target);
+              target.focus();
             },
             { signal: controller.signal },
           );
-        }
+        });
+
+        scope
+          .querySelectorAll<HTMLElement>("[data-install-panel]")
+          .forEach((panel) => {
+            const button = panel.querySelector<HTMLButtonElement>(
+              "[data-copy-command]",
+            );
+            const buttonLabel =
+              panel.querySelector<HTMLElement>("[data-copy-label]");
+            const status =
+              panel.querySelector<HTMLElement>("[data-copy-status]");
+            if (!button || !buttonLabel || !status) return;
+            button.addEventListener(
+              "click",
+              async () => {
+                const command = button.dataset.copyCommand;
+                if (!command) {
+                  status.textContent =
+                    "Copy failed. The installer command is unavailable.";
+                  status.setAttribute("data-error", "true");
+                  return;
+                }
+
+                try {
+                  if (!navigator.clipboard?.writeText)
+                    throw new Error("Clipboard API unavailable");
+                  await navigator.clipboard.writeText(command);
+                  buttonLabel.textContent = "Copied";
+                  status.textContent = "Copied installer command.";
+                  status.removeAttribute("data-error");
+                } catch {
+                  buttonLabel.textContent = "COPY";
+                  status.textContent =
+                    "Copy failed. Select the command and copy it manually.";
+                  status.setAttribute("data-error", "true");
+                }
+              },
+              { signal: controller.signal },
+            );
+          });
 
         heroCleanups.set(scope, () => {
           controller.abort();
@@ -805,9 +906,60 @@ const mobileCodexTickX = (index: number) =>
     display: flex;
     flex-direction: column;
     gap: 12px;
-    height: 96px;
+    height: 136px;
     min-width: 0;
     padding: 12px 16px;
+  }
+
+  .hero-install-tabs {
+    display: flex;
+    gap: 4px;
+    height: 28px;
+  }
+
+  .hero-install-tab {
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    color: rgb(240 238 233 / 72%);
+    cursor: pointer;
+    font-family:
+      Geist Mono,
+      ui-monospace,
+      monospace;
+    font-size: 12px;
+    line-height: 16px;
+    padding: 5px 12px;
+    transition:
+      background-color 160ms ease,
+      color 160ms ease;
+  }
+
+  .hero-install-tab:hover {
+    color: var(--hero-paper);
+  }
+
+  .hero-install-tab[aria-selected="true"] {
+    background: var(--hero-blue);
+    border-color: var(--hero-blue);
+    color: var(--hero-navy);
+  }
+
+  .hero-install-tab:focus-visible,
+  .hero-copy:focus-visible {
+    outline: 2px solid var(--hero-blue);
+    outline-offset: 2px;
+  }
+
+  .hero-install-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .hero-install-panel[hidden] {
+    display: none;
   }
 
   .hero-command-row {
@@ -1087,7 +1239,7 @@ const mobileCodexTickX = (index: number) =>
 
   @media (min-width: 768px) and (max-width: 1023px) {
     .hero-layout {
-      height: 732px;
+      height: 772px;
     }
 
     .hero-heading {
@@ -1097,6 +1249,7 @@ const mobileCodexTickX = (index: number) =>
 
     .hero-proof-grid {
       grid-template-columns: minmax(0, 1fr);
+      height: 320px;
       top: 292px;
     }
 
@@ -1111,7 +1264,7 @@ const mobileCodexTickX = (index: number) =>
     }
 
     .hero-cta {
-      top: 644px;
+      top: 684px;
     }
   }
 
@@ -1132,7 +1285,7 @@ const mobileCodexTickX = (index: number) =>
 
   @media (max-width: 767px) {
     .hero-layout {
-      height: 730px;
+      height: 774px;
     }
 
     .hero-heading {
@@ -1150,8 +1303,8 @@ const mobileCodexTickX = (index: number) =>
     .hero-proof-grid {
       gap: 32px;
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: 124px 180px;
-      height: 336px;
+      grid-template-rows: 168px 180px;
+      height: 380px;
       left: 24px;
       top: 268px;
       width: calc(100% - 48px);
@@ -1163,12 +1316,16 @@ const mobileCodexTickX = (index: number) =>
 
     .hero-installer {
       align-self: start;
+      gap: 16px;
+      height: 168px;
+      padding: 16px;
+    }
+
+    .hero-install-panel {
       column-gap: 17px;
       display: grid;
       grid-template-columns: minmax(0, 1fr) 40px;
       grid-template-rows: 34px 40px;
-      height: 124px;
-      padding: 16px;
       row-gap: 16px;
     }
 
@@ -1236,12 +1393,13 @@ const mobileCodexTickX = (index: number) =>
       font-size: 16px;
       height: 44px;
       left: 24px;
-      top: 666px;
+      top: 710px;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .hero-copy {
+    .hero-copy,
+    .hero-install-tab {
       transition: none;
     }
 

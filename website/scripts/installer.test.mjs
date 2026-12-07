@@ -27,6 +27,9 @@ function withInstaller(piSource, herdrSource, callback, {
   piLatest = "1.1.0",
   herdrLatest = "0.9.0",
   extensions,
+  rexSource,
+  rexInstallerSource,
+  platform = "Linux",
 } = {}) {
   const temporaryDirectory = mkdtempSync(join(tmpdir(), "pi-harness-installer-"));
   const binDirectory = join(temporaryDirectory, "bin");
@@ -42,10 +45,17 @@ function withInstaller(piSource, herdrSource, callback, {
     );
     writeExecutable(join(binDirectory, "pi"), piSource);
     writeExecutable(join(binDirectory, "herdr"), herdrSource);
+    if (rexSource) writeExecutable(join(binDirectory, "rex"), rexSource);
+    if (rexInstallerSource) writeFileSync(join(temporaryDirectory, "rex-install.sh"), rexInstallerSource);
+    writeExecutable(join(binDirectory, "uname"), `#!/bin/sh\nprintf '${platform}\\n'\n`);
     writeExecutable(join(binDirectory, "curl"), `#!/bin/sh
 case "$*" in
   *https://pi.dev/api/installer/releases/latest*) printf '{"version":"${piLatest}"}\\n' ;;
   *https://herdr.dev/latest.json*) printf '{"version":"${herdrLatest}"}\\n' ;;
+  *https://pkgs.superlogical.com/rex/install.sh*)
+    while [ "$#" -gt 1 ] && [ "$1" != -o ]; do shift; done
+    cp "$PI_HARNESS_TEST_DIR/rex-install.sh" "$2"
+    ;;
   *) exit 1 ;;
 esac
 `);
@@ -57,9 +67,10 @@ esac
         detached: true,
         encoding: "utf8",
         env: {
-          ...process.env,
+          ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("REX_") && !key.startsWith("HERDR_"))),
           HOME: temporaryDirectory,
-          PATH: `${binDirectory}:${process.env.PATH}`,
+          // Only system tools, so a Rex or Herdr installed on this machine cannot satisfy a test.
+          PATH: `${binDirectory}:/usr/bin:/bin`,
           PI_HARNESS_TEST_DIR: temporaryDirectory,
           PI_HARNESS_TEST_LOG: logPath,
           TERM: "dumb",
@@ -178,6 +189,64 @@ test("all mode accepts Herdr 0.7.4, installs every extension, and skips absent l
       ]),
     ]);
   }, { herdrLatest: "0.7.4" });
+});
+
+test("rex mode checks Rex 1.0.0 and never runs Herdr", () => {
+  withInstaller(compatiblePi, baseHerdr, ({ commands, runInstaller }) => {
+    const result = runInstaller("--all", "--rex");
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /Pi \+ Rex \+ selected extensions/);
+    assert.deepEqual(commands(), [
+      "pi --version",
+      "rex version",
+      "pi install npm:@henryqw/pi-mux-tools",
+      "pi list",
+    ]);
+  }, { extensions: ["@henryqw/pi-mux-tools"], rexSource: compatibleTool("rex", "1.0.0") });
+});
+
+test("rex mode rejects Rex below 1.0.0 before extension installation", () => {
+  withInstaller(compatiblePi, baseHerdr, ({ commands, runInstaller }) => {
+    const result = runInstaller("--all", "--rex");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Rex 0\.9\.9 at .* is too old\. Rex 1\.0\.0\+ is required/);
+    assert.deepEqual(commands(), ["pi --version", "rex version"]);
+  }, { rexSource: compatibleTool("rex", "0.9.9") });
+});
+
+test("rex mode on macOS without Rex points to the app download and installs nothing", () => {
+  withInstaller(compatiblePi, baseHerdr, ({ commands, runInstaller }) => {
+    const result = runInstaller("--all", "--rex");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Install the Rex app from https:\/\/www\.superlogical\.com\/rex\/download/);
+    assert.deepEqual(commands(), ["pi --version"]);
+  }, { platform: "Darwin" });
+});
+
+test("rex mode on Linux without Rex runs the Rex installer", () => {
+  withInstaller(compatiblePi, baseHerdr, ({ commands, runInstaller }) => {
+    assert.equal(runInstaller("--all", "--rex").status, 0);
+    assert.deepEqual(commands(), [
+      "pi --version",
+      "rex-installer",
+      "rex version",
+      "pi install npm:@henryqw/pi-notes",
+    ]);
+  }, {
+    extensions: ["@henryqw/pi-notes"],
+    rexInstallerSource: `printf 'rex-installer\\n' >> "$PI_HARNESS_TEST_LOG"
+printf '#!/bin/sh\\nprintf "rex %%s\\\\n" "$*" >> "$PI_HARNESS_TEST_LOG"\\nprintf "rex 1.0.1\\\\n"\\n' > "$PI_HARNESS_TEST_DIR/bin/rex"
+chmod +x "$PI_HARNESS_TEST_DIR/bin/rex"
+`,
+  });
+});
+
+test("the installer refuses both multiplexer flags", () => {
+  withInstaller(compatiblePi, baseHerdr, ({ runInstaller }) => {
+    const result = runInstaller("--herdr", "--rex");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Choose one multiplexer: --herdr or --rex/);
+  });
 });
 
 test("pi-mux-tools alone retains the Herdr 0.7.4 floor", () => {

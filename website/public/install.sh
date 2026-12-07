@@ -11,6 +11,9 @@ PI_MIN_VERSION="1.1.0"
 HERDR_INSTALLER_URL="https://herdr.dev/install.sh"
 HERDR_LATEST_URL="https://herdr.dev/latest.json"
 HERDR_MIN_VERSION="0.7.4"
+REX_INSTALLER_URL="https://pkgs.superlogical.com/rex/install.sh"
+REX_DOWNLOAD_URL="https://www.superlogical.com/rex/download"
+REX_MIN_VERSION="1.0.0"
 
 # BEGIN GENERATED EXTENSIONS
 EXTENSIONS='
@@ -120,6 +123,23 @@ find_herdr() {
   return 1
 }
 
+# Rex sets REX_BIN_DIR in its panes; the macOS app keeps the CLI inside its server bundle.
+find_rex() {
+  if command -v rex >/dev/null 2>&1; then
+    command -v rex
+    return 0
+  fi
+
+  for candidate in "${REX_BIN_DIR:+$REX_BIN_DIR/rex}" "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
 run_installer() {
   label=$1
   url=$2
@@ -172,8 +192,9 @@ installed_version() {
   label=$1
   bin=$2
   minimum=$3
+  version_argument=${4:---version}
 
-  if ! version_output=$("$bin" --version 2>&1); then
+  if ! version_output=$("$bin" "$version_argument" 2>&1); then
     die "$label at $bin could not start. Install or update $label $minimum+, then run this installer again."
   fi
 
@@ -306,6 +327,24 @@ ensure_herdr() {
 
   require_minimum_version "Herdr" "$herdr_bin" "$herdr_version" "$required_herdr_version"
   success "Herdr $herdr_version $herdr_status: $herdr_bin"
+}
+
+# Rex updates through its app or the system package manager, so this checks only the floor.
+ensure_rex() {
+  if rex_bin=$(find_rex); then
+    rex_status="already installed"
+  else
+    if [ "$(uname -s)" = Darwin ]; then
+      die "Rex is not installed. Install the Rex app from $REX_DOWNLOAD_URL, open it once, then run this installer again."
+    fi
+    run_installer "Rex" "$REX_INSTALLER_URL"
+    rex_bin=$(find_rex) || die "Rex installed, but could not be found. Restart your shell, then run this installer again."
+    rex_status="installed"
+  fi
+
+  rex_version=$(installed_version "Rex" "$rex_bin" "$REX_MIN_VERSION" version)
+  require_minimum_version "Rex" "$rex_bin" "$rex_version" "$REX_MIN_VERSION"
+  success "Rex $rex_version $rex_status: $rex_bin"
 }
 
 show_extensions() {
@@ -497,21 +536,31 @@ main() {
 
   force_all=false
   approve_updates=false
+  multiplexer=
   for argument in "$@"; do
     case "$argument" in
       --all) force_all=true ;;
       --update) approve_updates=true ;;
-      *) die "Usage: sh install.sh [--all] [--update]" ;;
+      --herdr|--rex)
+        [ -z "$multiplexer" ] || [ "$multiplexer" = "${argument#--}" ] || die "Choose one multiplexer: --herdr or --rex."
+        multiplexer=${argument#--}
+        ;;
+      *) die "Usage: sh install.sh [--all] [--update] [--herdr | --rex]" ;;
     esac
   done
+  multiplexer=${multiplexer:-herdr}
+  case "$multiplexer" in
+    herdr) multiplexer_label=Herdr ;;
+    rex) multiplexer_label=Rex ;;
+  esac
 
   extension_count=$(count_extensions)
   [ "$extension_count" -gt 0 ] || die "No installable Pi extensions were found."
 
-  printf '\nHenry Pi Harness installer\nPi + Herdr + selected extensions\n'
+  printf '\nHenry Pi Harness installer\nPi + %s + selected extensions\n' "$multiplexer_label"
   choose_extensions
   ensure_pi
-  ensure_herdr
+  "ensure_$multiplexer"
   install_extensions
 }
 
