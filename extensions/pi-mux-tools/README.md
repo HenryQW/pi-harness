@@ -35,7 +35,7 @@ Argument completion shows filtered descriptions for `/commands`, `/btw`, and `/d
 | `/clone-worktree [project path]` | command | Clone into a new Git worktree workspace for the selected project. |
 | `/handoff-worktree <issue>` | prompt | Prepare a task for `herdr_handoff`. |
 | `herdr_handoff` | tool | Start a separate task from local `main`, without changing focus. |
-| `/done [-f]` | command | Remove the worktree and close its workspace tabs. `--force` aliases `-f`. |
+| `/done [-f]` | command | Remove the worktree and close its Herdr tabs or Rex window. `--force` aliases `-f`. |
 | `/btw [<question...>]` | command | Open a side pane with an optional editable draft. |
 | `/btw ask <question...>` | command | Ask a question starting with a subcommand name. |
 | `/btw config [option value]` | command | Show values or `reset` defaults. Set `auto-submit` to `on`/`off`, `tools` to `inherit`/`all`/`read-only`/`none`, or `split` to `right`/`down`. |
@@ -276,7 +276,8 @@ In a [Rex](https://www.superlogical.com/rex) pane, the package runs in Rex mode.
 | `/clone-tab` | Opens the clone in a new window of the same Rex session. |
 | Titles | Labels the block, and the window when the block is alone in it. The session label and the Git branch stay unchanged. |
 | Idle recaps, dialog status | Same as Herdr mode; they need no multiplexer. |
-| `/clone-worktree`, `herdr_handoff`, `/done`, `/main-tab`, background commands | Herdr only. They need Herdr worktree workspaces, main-tab tokens, or Herdr socket identity, which Rex does not have. |
+| `/done` | Removes the linked worktree with the same checks. It refuses when a block in another window uses the worktree, unless you use `--force`. It closes this window last. |
+| `/clone-worktree`, `herdr_handoff`, `/main-tab`, background commands | Herdr only. They need Herdr worktree workspaces, main-tab tokens, or Herdr socket identity, which Rex does not have. |
 
 ## Flow
 
@@ -317,11 +318,13 @@ Pi sends the notice asynchronously. The delivery record is saved only after the 
 
 ### Worktree completion
 
+The diagram shows the Herdr flow.
+
 ![Worktree removal and primary-checkout update.](./docs/done-flow.svg)
 
-`/done` requires `HERDR_ENV=1`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, and `HERDR_PANE_ID`. Commit or discard changes, then confirm removal; declining changes nothing. Normal and forced completion wait for idle Pi.
+In Herdr, `/done` requires `HERDR_ENV=1`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, and `HERDR_PANE_ID`. In Rex, it requires `REX_BLOCK`. Commit or discard changes, then confirm removal. Declining changes nothing. Normal and forced completion wait for idle Pi.
 
-Both normal and forced completion require the exact current pane, tab, and workspace to own the target linked checkout. A primary checkout, folder workspace, different checkout, stale pane, or unverified repository identity blocks removal and tab closure. A subdirectory of the owned checkout is allowed. These identity checks run before command recovery and again on the fresh removal check.
+In Herdr, normal and forced completion require the exact pane, tab, and workspace to own the target linked checkout. A primary checkout, folder workspace, different checkout, stale pane, or unverified repository identity blocks removal and tab closure. A subdirectory of the owned checkout is allowed. In Rex, both modes require a registered linked checkout and verify that the block stays in its window. These identity checks run before command recovery and again on the fresh removal check.
 
 Active or unknown managed commands block both normal and forced removal, including read jobs. `/done` offers the same recovery dialog as `/commands`, only for commands in its target checkout. `Keep protection` is the default. You can cancel, recheck termination proof, or request release without termination proof. Release requires `Yes` after a separate risk warning; `No` is the default.
 
@@ -329,7 +332,7 @@ A released live command can still write. Other admitted writers still block remo
 
 Recovery dialogs run after all removal locks are released. Native dialogs also work in remote mode. Without a user interface, blocked removal fails without release. Session, branch, pane, or lifecycle changes stop recovery. Locks held by other processes cannot be stolen.
 
-After verified completion or confirmed release, `/done` makes one fresh removal check. It checks worktree registration, repository identity, panes, tabs, checkout ownership, and command ownership again. A new blocker stops removal; it does not start another recovery cycle. Removal is never retried after it may have started.
+After verified completion or confirmed release, `/done` makes one fresh removal check. It checks worktree registration, repository identity, multiplexer ownership, and command ownership again. A new blocker stops removal; it does not start another recovery cycle. Removal is never retried after it may have started.
 
 ```mermaid
 flowchart LR
@@ -345,11 +348,11 @@ flowchart LR
 
 These two mutations use native child processes. Git has no runtime timeout. After Git exits, Pi reads error output for at most 100 milliseconds. Later output from descendants is not saved. The error output buffer holds at most 8192 bytes. Other commands use Pi's executor.
 
-Normal removal rejects dirty worktrees and checkout use by other workspaces. Close listed tabs and retry; labels identify them, or IDs without labels. Primary-checkout tabs do not block removal or updates.
+Normal removal rejects dirty worktrees and checkout use by other Herdr workspaces or Rex windows. Close the listed tabs or blocks and retry. The list uses labels when available and identifiers otherwise. Primary-checkout tabs and blocks do not block removal or updates.
 
-**`/done -f` skips the initial removal confirmation and cross-workspace checks, but not separate command-release consent. It passes `--force` to Git, can permanently delete uncommitted work, and can leave other workspaces' tabs pointing at a removed checkout.**
+**`/done -f` skips confirmation and checks for other Herdr tabs or Rex blocks. It still requires separate command-release consent. It passes `--force` to Git and can permanently delete uncommitted work. Other tabs or blocks can point to the removed checkout.**
 
-Cleanup runs `git worktree remove <checkout>`, closes other tabs in the current workspace, then updates a non-bare primary checkout with `git pull --ff-only`. The current tab closes last, even if the update fails. Tabs in other workspaces do not close.
+Cleanup runs `git worktree remove <checkout>`. In Herdr, it then closes other tabs in the current workspace. It updates a non-bare primary checkout with `git pull --ff-only`. The current Herdr tab or Rex window closes last, even if the update fails. Tabs in other workspaces do not close.
 
 ## Config
 

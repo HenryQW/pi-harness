@@ -718,3 +718,95 @@ const timer = setInterval(() => {
 		}
 	});
 });
+
+async function withRexEnvironment(run: () => Promise<void>): Promise<void> {
+	const keys = ["REX_BLOCK", "REX_BIN_DIR", "HERDR_ENV", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"];
+	const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+	for (const key of keys) delete process.env[key];
+	process.env.REX_BLOCK = "B";
+	try { await run(); }
+	finally {
+		for (const key of keys) {
+			if (previous[key] === undefined) delete process.env[key];
+			else process.env[key] = previous[key];
+		}
+	}
+}
+
+function rexExecutor(options: { moved?: boolean; processes?: Record<string, ExecResult> } = {}): Executor {
+	const fallback = snapshotExecutor();
+	let inspections = 0;
+	return async (call) => {
+		const { command, args } = call;
+		if (command !== "rex") return fallback(call);
+		if (args[0] === "block" && args[1] === "inspect") {
+			inspections++;
+			return ok(JSON.stringify({ session_id: "S", block: { block_id: "B", window_id: options.moved && inspections > 1 ? "changed" : "W" } }));
+		}
+		if (args[0] === "ls") return ok(JSON.stringify({ sessions: [{ session_id: "S", label: "session" }] }));
+		if (args[0] === "session") return ok(JSON.stringify({ session_id: "S", windows: [
+			{ window_id: "W", layers: [{ blocks: [{ block_id: "B" }, { block_id: "same" }] }] },
+			{ window_id: "other", layers: [{ blocks: [{ block_id: "other", label: "Worker" }, { block_id: "rejected" }] }] },
+		] }));
+		if (args[0] === "api") {
+			const payload = JSON.parse(args[5]!);
+			assert.equal(payload.session_id, "S");
+			assert.equal(payload.method, "process");
+			if (payload.block_id === "same") throw new Error("same window must not be scanned");
+			return options.processes?.[payload.block_id] ?? (payload.block_id === "rejected"
+				? { code: 1, stdout: "", stderr: "no process method" }
+				: ok(JSON.stringify({ foreground: { cwd: mainCheckoutDir }, ancestors: [{}] })));
+		}
+		if (args[0] === "window" && args[1] === "close") return ok();
+		throw new Error(`Unexpected Rex command: ${args.join(" ")}`);
+	};
+}
+
+test("Rex /done confirms, skips same-window and rejected blocks, then removes, pulls, and closes its window", async () => {
+	await withRexEnvironment(async () => {
+		const app = harness(rexExecutor());
+		const events: string[] = [];
+		await app.command("", context(events));
+		assert.deepEqual(events, ["confirm:Done:Close this Rex window and remove the current worktree?", "idle"]);
+		assert.deepEqual(app.calls.slice(-3).map(call => [call.command, ...call.args]), [
+			["git", "worktree", "remove", checkout], ["git", "pull", "--ff-only"], ["rex", "window", "close", "-s", "S", "W"],
+		]);
+		assert.equal(app.calls.at(-1)?.options.cwd, tmpdir());
+		assert.equal(app.calls.filter(call => call.command === "rex" && call.args[0] === "block").length, 2);
+	});
+});
+
+test("Rex /done blocks another window's foreground or ancestor checkout", async () => {
+	for (const process of [{ foreground: { cwd: checkout }, ancestors: [{}] }, { foreground: {}, ancestors: [{ cwd: `${checkout}/nested` }] }]) {
+		await withRexEnvironment(async () => {
+			const app = harness(rexExecutor({ processes: { other: ok(JSON.stringify(process)) } }));
+			await assert.rejects(app.command("", context()), /Worktree still used by Rex blocks Worker; close them first\./);
+			assert.equal(app.calls.some(call => call.args[1] === "remove" || call.args[1] === "close"), false);
+		});
+	}
+});
+
+test("Rex /done --force skips the scan and still validates the block", async () => {
+	await withRexEnvironment(async () => {
+		const app = harness(rexExecutor());
+		await app.command("--force", context());
+		assert.equal(app.calls.some(call => call.command === "rex" && ["ls", "session", "api"].includes(call.args[0]!)), false);
+		assert.deepEqual(app.calls.find(call => call.args[1] === "remove")?.args, ["worktree", "remove", "--force", checkout]);
+	});
+});
+
+test("Rex /done refuses a block moved before the locked inspection", async () => {
+	await withRexEnvironment(async () => {
+		const app = harness(rexExecutor({ moved: true }));
+		await assert.rejects(app.command("--force", context()), /Rex block moved or closed; reopen \/done\./);
+		assert.equal(app.calls.some(call => call.args[1] === "remove" || call.args[1] === "close"), false);
+	});
+});
+
+test("Rex /done fails closed when a process probe is killed", async () => {
+	await withRexEnvironment(async () => {
+		const app = harness(rexExecutor({ processes: { other: { code: 1, killed: true, stdout: "", stderr: "killed" } } }));
+		await assert.rejects(app.command("", context()), /killed/);
+		assert.equal(app.calls.some(call => call.args[1] === "remove" || call.args[1] === "close"), false);
+	});
+});
