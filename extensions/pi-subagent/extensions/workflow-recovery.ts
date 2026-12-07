@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { completionDetails, DIRECT_OUTBOX_ANCHOR, DIRECT_RESULT_TYPE, type DirectCompletion } from "./direct-outbox.ts";
 import { utf8Prefix } from "../dist/ephemeral.js";
-import { isDependencyGraph, parseWorkflow, type ParsedWorkflow } from "./workflow.ts";
+import { hasWriter, isDependencyGraph, parseWorkflow, type ParsedWorkflow } from "./workflow.ts";
 import { formatWorkflowResult, workerOutputForMain, type WorkflowTransportEntry } from "./result-transport.ts";
 
 const LIMIT = 1024 * 1024;
@@ -116,8 +116,7 @@ function eligible(j: Journal) {
 	return j.workflow.delegations.flatMap((d, i) => {
 		if (d.access !== "read" || j.steps[i]!.state !== "pending" || d.continueFrom) return [];
 		const earlierIncomplete = j.steps.slice(0, i).some((step) => step.state !== "succeeded");
-		if (!graph && j.workflow.mode === "parallel"
-			&& j.workflow.delegations.some((item) => item.access === "write") && earlierIncomplete) return [];
+		if (!graph && j.workflow.mode === "parallel" && hasWriter(j.workflow) && earlierIncomplete) return [];
 		let task = d.task;
 		let references: (AnswerReference | undefined)[] = [];
 		if (j.workflow.mode === "chain" && i > 0) {
@@ -279,7 +278,7 @@ export function createWorkflowRecovery(report: (message: string) => void) {
 								if (!available.length) break;
 								await Promise.all(available.map(async ({ index, packet }) => {
 									let entry: WorkflowTransportEntry;
-									try { entry = await dispatch(packet, { requireSuccess: isDependencyGraph(j.workflow) || j.workflow.delegations.some((d) => d.access === "write"), answerBytes: share }); }
+									try { entry = await dispatch(packet, { requireSuccess: isDependencyGraph(j.workflow) || hasWriter(j.workflow), answerBytes: share }); }
 									catch (error) { entry = { id: `${id}:${index}`, index, name: j.workflow.delegations[index]!.name, role: j.workflow.delegations[index]!.role, status: "rejected", failure: String(error) }; }
 									recovered.set(index, entry.assistantOutput ? { ...entry, assistantOutput: bounded(entry.assistantOutput, share) } : entry);
 									const step = j.steps[index]!;
@@ -293,7 +292,7 @@ export function createWorkflowRecovery(report: (message: string) => void) {
 								if (scopeChanged || publicationError) break;
 							}
 							if (!current()) scopeChanged = true;
-							const uncertain = Boolean(publicationError) || scopeChanged || j.steps.some((step) => step.state === "started") || j.workflow.delegations.some((d) => d.access === "write");
+							const uncertain = Boolean(publicationError) || scopeChanged || j.steps.some((step) => step.state === "started") || hasWriter(j.workflow);
 							const entries: WorkflowTransportEntry[] = j.workflow.delegations.map((d, index) => {
 								const step = j.steps[index]!;
 								const prior = recovered.get(index);

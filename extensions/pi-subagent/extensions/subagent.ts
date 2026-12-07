@@ -15,7 +15,7 @@ import { resolveWorkspaceScope } from "../dist/workspace-scope.js";
 import { directRef, registerSubagentCommand, type DirectDisplay, type DirectTask } from "./subagent-command.ts";
 import { MODEL_CLASS_GUIDANCE } from "./model-class-policy.ts";
 import { compactCost, compactTokens, ENTRY_STATUS_PRESENTATION, formatWorkflowResult, workerOutputForMain, type BackgroundWorkflowTransportDetails, type WorkflowTransportEntry } from "./result-transport.ts";
-import { checkoutNote, DelegateTaskParameters, identifyWorkflowEntries, isDependencyGraph, parseDelegateTask, parseWorkflow, runDependencyGraph, runForegroundWorkflow, snapshotCheckout, writesCheckout, type CheckoutSnapshot, type ParsedWorkflow, type WorkflowEntry } from "./workflow.ts";
+import { checkoutNote, DelegateTaskParameters, hasWriter, holdsCheckout, identifyWorkflowEntries, isDependencyGraph, parseDelegateTask, parseWorkflow, runDependencyGraph, runForegroundWorkflow, snapshotCheckout, writesCheckout, type CheckoutSnapshot, type ParsedWorkflow, type WorkflowEntry } from "./workflow.ts";
 import { workspaceNeedsCollection } from "../dist/collection.js";
 import { assertSettledDirectSession, createDirectHerdr, DirectReportedOutcomeError, directTaskReader, type DirectAllocation, type DirectHandle, type DirectTab, type DirectToolActivity } from "../dist/direct-herdr.js";
 import { isProcessLeaseIdentity, processLeaseIdentity, scanProcessLease } from "../dist/process-lease.js";
@@ -797,8 +797,10 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	/** Native direct work shares the executor and result transport, without inventing Herdr identities. */
 	const executeNativeDirect = async (toolCallId: string, workflow: ParsedWorkflow, dryRun: boolean | undefined, signal: AbortSignal | undefined, ctx: ExtensionContext, recoveryOptions?: { requireSuccess: boolean; answerBytes: number }) => {
 		const claimRecovery = workflowRecovery.claim(ctx, workflow);
-		if (recoveryOptions && (!claimRecovery || workflow.mode !== "single" || writesCheckout(workflow))) throw new Error("Automatic dispatch requires an eligible saved read.");
+		if (recoveryOptions && (!claimRecovery || workflow.mode !== "single" || hasWriter(workflow))) throw new Error("Automatic dispatch requires an eligible saved read.");
+		// `writes`: some task holds Main's checkout (admission, serial writers). `writer`: some task may write anywhere.
 		const writes = writesCheckout(workflow);
+		const writer = hasWriter(workflow);
 		const graph = isDependencyGraph(workflow);
 		const selected = workflow.repositories ? await resolveWorkspaceScope(ctx.cwd, workflow.repositories, signal) : undefined;
 		const catalog = loadRoleCatalog();
@@ -1016,7 +1018,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 									return prepared;
 								} }),
 							};
-							return runNativeDirect({ executor: launchExecutor, signal: workerSignal, cwd: ctx.cwd, role: entry.delegation.role, source: continuation, write: entry.delegation.access === "write", requireSuccess: writes || graph || Boolean(recoveryOptions?.requireSuccess),
+							return runNativeDirect({ executor: launchExecutor, signal: workerSignal, cwd: ctx.cwd, role: entry.delegation.role, source: continuation, write: entry.delegation.access === "write", requireSuccess: writer || graph || Boolean(recoveryOptions?.requireSuccess),
 							onTokens: (tokens) => { const item = widgetItems.get(entry.id); if (item) { item.tokens = tokens; requestWidgetRender(); } },
 							onActivity: (event) => {
 								const item = widgetItems.get(entry.id);
@@ -1074,7 +1076,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 						const scope = () => current() && local.nativeCurrent!() && directTasks.get(taskId) === local;
 						const saved = sessions.get(entry.id)!;
 						const proveTurn = async (session: NativeSession) => { proofAttempted = true; await prove(session, scope); proofAttempted = false; };
-						if (writes) await proveTurn(saved);
+						if (writer) await proveTurn(saved);
 						const verification = entry.delegation.verification;
 						let acceptanceNote = "";
 						if (verification) {
@@ -1150,7 +1152,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 				};
 				if (graph) await runDependencyGraph(entries, executeEntry, (entry, failed) => {
 					states.set(entry.id, { ...states.get(entry.id)!, status: "blocked", failure: `Blocked by failed prerequisite(s): ${failed.join(", ")}` });
-				}, controller.signal, () => !stopDispatch, references);
+				}, controller.signal, () => !stopDispatch, references, (delegation) => holdsCheckout(workflow, delegation));
 				else if (writes && workflow.mode === "parallel") {
 					for (const entry of entries) { try { await executeEntry(entry); } catch { break; } }
 				} else await runForegroundWorkflow(workflow.mode, entries, executeEntry, controller.signal, (entry, error) => {

@@ -238,8 +238,15 @@ function validateGraph(delegations: readonly Delegation[]): void {
 	for (const name of byName.keys()) visit(name);
 }
 
-/** A direct request is a writer request when any task declares write access. */
-export const writesCheckout = (workflow: ParsedWorkflow): boolean => workflow.delegations.some(({ access }) => access === "write");
+/** A task holds Main's checkout when it may write. */
+export const holdsCheckout = (_workflow: Partial<ParsedWorkflow>, delegation: Pick<Delegation, "access">): boolean =>
+	delegation.access === "write";
+
+/** Checkout admission, the serial writer loop, and graph writer exclusion apply only to checkout holders. */
+export const writesCheckout = (workflow: ParsedWorkflow): boolean => workflow.delegations.some((delegation) => holdsCheckout(workflow, delegation));
+
+/** Any writer: success proof, termination proof, and no automatic restart dispatch. */
+export const hasWriter = (workflow: Pick<ParsedWorkflow, "delegations">): boolean => workflow.delegations.some(({ access }) => access === "write");
 
 /** `dryRun` is a tool-call option, not part of the direct workflow or the durable isolated request. */
 export function parseDelegateTask(value: unknown): ParsedDelegateTask {
@@ -419,7 +426,7 @@ export async function runForegroundWorkflow(
 	}
 }
 
-/** Dispatch a validated graph. A writer waits for all workers; ready readers can overlap. */
+/** Dispatch a validated graph. A checkout holder waits for all workers and runs alone; other ready tasks can overlap. */
 export async function runDependencyGraph(
 	entries: readonly WorkflowEntry[],
 	run: DelegationRunner,
@@ -427,6 +434,7 @@ export async function runDependencyGraph(
 	signal?: AbortSignal,
 	canDispatch: () => boolean = () => true,
 	answerReferences: ReadonlyMap<string, AnswerReference> = new Map(),
+	exclusive: (delegation: Delegation) => boolean = (delegation) => holdsCheckout({}, delegation),
 ): Promise<void> {
 	const results = new Map<string, { success: true; output: string } | { success: false }>();
 	const pending = new Set(entries);
@@ -439,7 +447,7 @@ export async function runDependencyGraph(
 			const output = (results.get(name) as { success: true; output: string }).output;
 			return { name, output, complete: true, fullAnswer: answerReferences.get(name) };
 		}));
-		const write = entry.delegation.access === "write";
+		const write = exclusive(entry.delegation);
 		if (write) writerRunning = true;
 		const promise = (async () => {
 			try { results.set(entry.delegation.name, { success: true, output: await Promise.resolve().then(() => run({ ...entry, references, delegation: { ...entry.delegation, task } })) }); }
@@ -461,7 +469,7 @@ export async function runDependencyGraph(
 						continue;
 					}
 					if (!canDispatch() || !dependencies.every((name) => results.has(name)) || writerRunning) continue;
-					if (entry.delegation.access === "write" && running.size) continue;
+					if (exclusive(entry.delegation) && running.size) continue;
 					start(entry); changed = true;
 					if (writerRunning) break;
 				}
