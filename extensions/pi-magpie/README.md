@@ -26,13 +26,23 @@ The extension warns once when a fresh quota window falls below 25 percent. One w
 | --- | --- | --- |
 | `/magpie-model` | command | Select a Magpie model for this session. |
 | `/magpie-quota` | command | Show all cards, windows, balances, and reading times. |
-| `/magpie-quota refresh` | command | Ask Magpie for a new quota report and show it. |
+| `/magpie-quota refresh` | command | Ask Magpie for a new quota report and show it. Also rechecks groups that are off. |
+| `/magpie-groups` | command | Show which routing groups are off and when they turn on again. |
+| `/magpie-groups recheck` | command | Send one short request to each group and update its state. |
 
 Pi asks Magpie for a quota report at session start and every five minutes. Magpie reuses a reading less than one minute old and asks providers for the others.
 
 It reads the session route after a provider response and at the end of a turn. It checks again while a route is active and briefly after it ends. It sends a process-specific session identifier in `X-Magpie-Session` for Magpie requests. It reads the usage log by route to identify the account; it does not use global last-served data. Route and usage reads do not ask providers for quota.
 
 A manual refresh asks Magpie for a new report; Magpie can return a cached reading. A card is stale when its reading is at least ten minutes old or has no reading time. A failed request keeps the last report and marks it stale.
+
+## Groups out of quota
+
+A routing group stops serving when every member is out of quota or at its Magpie usage cap. A cap can stop a group while the provider still has quota left. Magpie does not report caps or group members to a gateway key that is not an admin, so the extension learns this from the gateway's answer.
+
+When a group route answers HTTP 402 or 429, the extension turns the group off in this Pi process. The footer shows `group out of quota, off ~15m (HTTP 429)`. `/magpie-model` lists the group with the same state and does not select it. The group turns on again after the `Retry-After` time (at least 15 minutes, at most 7 days), after a successful answer, or after a recheck that succeeds. Other errors do not turn a group off.
+
+`/magpie-groups recheck` sends one streamed request with at most 16 output tokens to each group, and cancels it when the status arrives. A group that has quota can use a few tokens. A probe that fails for another reason, such as HTTP 404 or a timeout, shows `not checked` and keeps the earlier state.
 
 ## Limits and recovery
 
