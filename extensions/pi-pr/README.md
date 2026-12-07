@@ -194,7 +194,9 @@ Required checks are read for the exact head. If a required check sets an integra
 | Configured draft, closed, merged, or required human review | Report without changes. Human-review waits never poll. |
 | Merge-ready | Ask for confirmation with PR number, URL, short head OID, base ref, and `mergeMethod`. Declining or no UI leaves the PR unchanged. A `lifecycle` entry with `agentMerge: true` merges without confirmation. |
 
-Creation permits fork heads on the same GitHub host and source. A configured branch whose HEAD still contains the head of its squashed or rebased PR, merged into the same base, blocks creation; start a new branch from the base. A merge-commit history does not block. Other fork relationships, published refs without PRs, multiple candidate remotes/PRs, and unsafe push configuration block creation. The base ref can move during creation. Creation does not merge, rebase, or change the base branch. Configured PR targets retain their upstream settings.
+Creation permits fork heads on the same GitHub host and source. A squashed or rebased PR can be merged into the same base while a configured branch HEAD still contains its head. That branch blocks creation, and a merge-commit history does not.
+
+To continue, start a new branch from the base. Other fork relationships, published refs without PRs, multiple candidate remotes/PRs, and unsafe push configuration block creation. The base ref can move during creation. Creation does not merge, rebase, or change the base branch. Configured PR targets retain their upstream settings.
 
 ### Feedback sweeps
 
