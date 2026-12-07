@@ -29,7 +29,10 @@ type Step = {
 	fullAnswer?: AnswerReference;
 	turns: Array<{ phase: "worker" | "correction"; output: string; complete: boolean }>;
 	checks: Array<{ phase: string; state: "started" | "finished"; code?: number; output?: string }>;
+	/** A worktree writer's retained worktree, saved before its worker starts. */
+	worktree?: WorktreeIdentity;
 };
+export type WorktreeIdentity = { path: string; branch: string; baseCommit: string };
 type Journal = { version: 1; taskId: string; scope: Scope; cwd: string; owner: { host: string; pid: number }; workflow: ParsedWorkflow; policy?: ExecutionPolicySnapshot; steps: Step[]; stopped: boolean };
 
 const dir = (file: string) => `${file}.subagent-recovery`;
@@ -61,7 +64,7 @@ function save(path: string, value: Journal, previous: Journal | undefined) {
 }
 
 function input(workflow: ParsedWorkflow) {
-	const common = workflow.repositories ? { repositories: workflow.repositories } : {};
+	const common = { ...(workflow.repositories ? { repositories: workflow.repositories } : {}), ...(workflow.isolation ? { isolation: workflow.isolation } : {}) };
 	return workflow.mode === "single"
 		? { mode: "direct", ...common, ...workflow.delegations[0] }
 		: { mode: "direct", ...common, [workflow.mode === "chain" ? "chain" : "tasks"]: workflow.delegations };
@@ -73,6 +76,8 @@ function validStep(step: Step): boolean {
 	if (step.fullAnswer && (step.fullAnswer.path !== step.answerFile || !/^[a-f0-9]{64}$/.test(step.fullAnswer.sha256) || !Number.isSafeInteger(step.fullAnswer.bytes) || step.fullAnswer.bytes < 0)) return false;
 	if (step.complete !== undefined && typeof step.complete !== "boolean") return false;
 	if (step.answerFile !== undefined && (typeof step.answerFile !== "string" || bytes(step.answerFile) > TEXT_LIMIT)) return false;
+	if (step.worktree !== undefined && (!step.worktree || typeof step.worktree !== "object"
+		|| [step.worktree.path, step.worktree.branch, step.worktree.baseCommit].some((value) => typeof value !== "string" || !value || bytes(value) > TEXT_LIMIT))) return false;
 	if (!Array.isArray(step.turns) || step.turns.length > 2 || !Array.isArray(step.checks) || step.checks.length > 8) return false;
 	if (step.turns.some((turn) => !turn
 		|| !["worker", "correction"].includes(turn.phase)
@@ -197,6 +202,10 @@ export function createWorkflowRecovery(report: (message: string) => void) {
 			};
 			persist();
 			return {
+				worktree(index: number, worktree: WorktreeIdentity) {
+					j.steps[index]!.worktree = worktree;
+					persist();
+				},
 				start(index: number, phase: string) {
 					if (phase === "worker") j.steps[index]!.state = "started";
 					else j.steps[index]!.checks.push({ phase, state: "started" });
@@ -298,7 +307,7 @@ export function createWorkflowRecovery(report: (message: string) => void) {
 								const prior = recovered.get(index);
 								return { ...prior, id: `${id}:${index}`, index, name: d.name, role: d.role,
 									status: step.state === "succeeded" ? "succeeded" : step.state === "failed" || step.state === "started" ? "rejected" : "skipped",
-									...(prior ? {} : step.state === "succeeded" ? { assistantOutput: bounded(step.output ?? "", share), ...(step.answerFile ? { answerFile: step.answerFile } : {}) } : { failure: step.state === "started" ? "Interrupted worker or check; termination is unproved and it was not replayed." : step.output ?? "No eligible unstarted read; inspect prerequisite and admission evidence." }) };
+									...(prior ? {} : step.state === "succeeded" ? { assistantOutput: bounded(step.output ?? "", share), ...(step.answerFile ? { answerFile: step.answerFile } : {}) } : { failure: `${step.state === "started" ? "Interrupted worker or check; termination is unproved and it was not replayed." : step.output ?? "No eligible unstarted read; inspect prerequisite and admission evidence."}${step.worktree ? ` Worktree retained: ${step.worktree.path} · branch ${step.worktree.branch}.` : ""}` }) };
 							});
 							const formatted = formatWorkflowResult(j.workflow.mode, entries);
 							const blocked = j.steps.some((step) => step.state === "pending") ? "Some steps remain unstarted: their prerequisites, saved answer completeness, or writer admission do not permit automatic dispatch. Inspect the journal.\n" : "";

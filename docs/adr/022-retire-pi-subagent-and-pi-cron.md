@@ -21,3 +21,11 @@ Version 31 starts native Pi workers in existing checkouts and displays them in t
 | Dispatch named tasks when their prerequisites succeed. | Independent readers can finish while another task waits for evidence. |
 | Permit one correction after a definite failed check. | A second failure returns evidence to Main and ends the correction loop. |
 | Recover eligible reads after a same-host restart. | A persisted claim prevents duplicate launches. An uncertain writer might already have edited the checkout. |
+
+## Worktree writers
+
+| Decision | Reason |
+| --- | --- |
+| A direct request can set `isolation: "worktree"`. Each writer then works and commits in its own Git worktree and branch, and holds no checkout admission. | Independent writers can run in parallel without the retired isolated engine. |
+| Main integrates each branch with `git cherry-pick`. The extension never merges or removes a worktree. | Main keeps control of its checkout. A failed or rejected writer keeps its work for inspection. |
+| A worktree writer is still a writer for recovery and completion rules. | A restarted Pi cannot prove the old worker stopped, so it never dispatches the workflow again. |

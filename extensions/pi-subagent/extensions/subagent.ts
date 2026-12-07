@@ -16,6 +16,8 @@ import { directRef, registerSubagentCommand, type DirectDisplay, type DirectTask
 import { MODEL_CLASS_GUIDANCE } from "./model-class-policy.ts";
 import { compactCost, compactTokens, ENTRY_STATUS_PRESENTATION, formatWorkflowResult, workerOutputForMain, type BackgroundWorkflowTransportDetails, type WorkflowTransportEntry } from "./result-transport.ts";
 import { checkoutNote, DelegateTaskParameters, hasWriter, holdsCheckout, identifyWorkflowEntries, isDependencyGraph, parseDelegateTask, parseWorkflow, runDependencyGraph, runForegroundWorkflow, snapshotCheckout, writesCheckout, type CheckoutSnapshot, type ParsedWorkflow, type WorkflowEntry } from "./workflow.ts";
+import { createChildWorktree, inspectWorktreeDirty, type WorktreeInfo } from "../dist/worktree.js";
+import { runGit } from "../dist/git-process.js";
 import { workspaceNeedsCollection } from "../dist/collection.js";
 import { assertSettledDirectSession, createDirectHerdr, DirectReportedOutcomeError, directTaskReader, type DirectAllocation, type DirectHandle, type DirectTab, type DirectToolActivity } from "../dist/direct-herdr.js";
 import { isProcessLeaseIdentity, processLeaseIdentity, scanProcessLease } from "../dist/process-lease.js";
@@ -146,7 +148,10 @@ const DIRECT_ALLOCATION_TYPE = "subagent-direct-allocation";
 // Legacy records have no display metadata.
 type DirectAllocationRecord = DirectAllocation & { taskId: string; entryId: string; failure: string; access?: "read" | "write"; display?: DirectDisplay };
 // Records saved before continuation support lack turn, workspace, and checkout identity and cannot be continued.
-type NativeRecord = NativeSession & { taskId: string; entryId: string; ref: string; access: "read" | "write"; display?: DirectDisplay };
+// `worktree` names the retained worktree of a worktree writer, which holds no checkout admission.
+type NativeRecord = NativeSession & { taskId: string; entryId: string; ref: string; access: "read" | "write"; display?: DirectDisplay; worktree?: { path: string; branch: string; baseCommit: string } };
+/** Appended to a worktree writer's task packet. */
+const WORKTREE_WRITER_PACKET = "Worktree writer: you work in a fresh Git worktree on its own branch, created from the HEAD of Main's checkout. Ignored files such as dependencies (node_modules) are absent; install them in this worktree if your checks need them. Commit all intended changes on the current branch before you finish; uncommitted changes fail the task. Do not push, switch branch, or touch Main's checkout.";
 type DirectTabRecord = Omit<DirectTab, "turn" | "workspaceId" | "cwd"> & Partial<Pick<DirectTab, "turn" | "workspaceId" | "cwd">>
 	& { taskId: string; entryId: string; access?: "read" | "write"; display?: DirectDisplay };
 
@@ -309,7 +314,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		stopRecovery?: () => void;
 		stopVerification?: () => void;
 		controller: AbortController; settled: Promise<void>; handles: DirectHandle[]; tabs: DirectTabRecord[];
-		native?: true; nativeWrite?: true; nativeCurrent?: () => boolean; nativeDisplays?: DirectDisplay[]; nativeRecords?: NativeRecord[];
+		native?: true; nativeWrite?: true; nativeWorktree?: true; nativeCurrent?: () => boolean; nativeDisplays?: DirectDisplay[]; nativeRecords?: NativeRecord[];
 		pendingResult?: (sessionId: string) => boolean;
 		close?: (current: () => boolean, terminate?: boolean) => Promise<void>; closeScope?: () => boolean; allocation?: DirectAllocationRecord; recovery?: string;
 		/** Saved sessions this task continues; claimed before any await so a second request cannot reuse them. */
@@ -421,7 +426,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		if (local.native && !local.nativeWrite) {
 			local.controller.abort();
 			await local.settled;
-			return "Native read workflow cancelled. Inspect its saved session before continuing.";
+			return local.nativeWorktree ? "Native worktree workflow cancelled. Its worktrees and branches are retained; inspect them and the saved sessions before continuing."
+				: "Native read workflow cancelled. Inspect its saved session before continuing.";
 		}
 		// Cancellation settles through the background finalizer; it must retain this
 		// command's authority across every awaited identity/termination lookup too.
@@ -801,6 +807,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		// `writes`: some task holds Main's checkout (admission, serial writers). `writer`: some task may write anywhere.
 		const writes = writesCheckout(workflow);
 		const writer = hasWriter(workflow);
+		const inWorktree = (entry: WorkflowEntry) => entry.delegation.access === "write" && !holdsCheckout(workflow, entry.delegation);
 		const graph = isDependencyGraph(workflow);
 		const selected = workflow.repositories ? await resolveWorkspaceScope(ctx.cwd, workflow.repositories, signal) : undefined;
 		const catalog = loadRoleCatalog();
@@ -856,7 +863,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 				directTaskReader(delegation.task.replaceAll("{previous}", ""), prepared.tools);
 				plans.push({ name: delegation.name, role: delegation.role, access: delegation.access, model: modelReference(prepared.model), thinkingLevel: prepared.thinkingLevel });
 			}
-			return { content: [{ type: "text" as const, text: capOutput(`Dry run passed: native direct ${workflow.mode} ${writes ? "write" : "read"} request. No worker or session was created.\n${plans.map((plan) => `${plan.name} · ${plan.role} · ${plan.model} · thinking ${plan.thinkingLevel}`).join("\n")}\nNot checked: process launch, exact answer, and chain packets after substitution.`) }], details: { dryRun: true, mode: workflow.mode, entries: plans } };
+			return { content: [{ type: "text" as const, text: capOutput(`Dry run passed: native direct ${workflow.mode} ${writes ? "write" : writer ? "worktree write" : "read"} request. No worker or session was created.\n${plans.map((plan) => `${plan.name} · ${plan.role} · ${plan.model} · thinking ${plan.thinkingLevel}`).join("\n")}\nNot checked: process launch, exact answer, and chain packets after substitution.`) }], details: { dryRun: true, mode: workflow.mode, entries: plans } };
 		}
 		const workflowExecutor = executor.withLimits(limits);
 		const entries = identifyWorkflowEntries(toolCallId, workflow);
@@ -884,7 +891,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		const settled = new Promise<void>((resolve) => { resolveSettled = resolve; });
 		const releaseAdmission = writes ? directAdmission.hold(toolCallId, taskId, ctx) : undefined;
 		const local: NonNullable<ReturnType<typeof directTasks.get>> = { controller, settled, handles: [], tabs: [], native: true, nativeDisplays, nativeRecords: [], stopRecovery: journal?.stop,
-			...(writes ? { nativeWrite: true as const } : {}), close: async () => {} };
+			...(writes ? { nativeWrite: true as const } : writer ? { nativeWorktree: true as const } : {}), close: async () => {} };
 		for (const source of sources.values()) nativeSessionClaims.add(source.sessionFile);
 		const current = () => epoch === sessionEpoch && tree === collectionEpoch && ctx.sessionManager.getSessionId() === sessionId;
 		const launchBranch = ctx.sessionManager.getBranch().map(({ id }) => id);
@@ -968,6 +975,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		directTasks.set(taskId, local);
 		const answerBytes = recoveryOptions?.answerBytes ?? Math.floor(4 * 1024 / entries.length);
 		let recoveryOutput: string | undefined;
+		// Concurrent `git worktree add` calls would contend for repository locks.
+		let worktreeQueue: Promise<unknown> = Promise.resolve();
 		const result = () => {
 			const formatted = directResult(taskId, ref, workflow.mode, [...states.values()], [], local.recovery);
 			const ownerIndex = (id: string) => entries.find(({ id: entryId }) => id === entryId || id === `${entryId}:correction`)!.index;
@@ -986,6 +995,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			try {
 				const executeEntry = async (entry: WorkflowEntry) => {
 					let before: CheckoutSnapshot | Error | undefined;
+					let worktree: WorktreeInfo | undefined;
 					let selectedBefore: Map<string, CheckoutSnapshot | Error | undefined> | undefined;
 					let proofAttempted = false;
 					let verifying = false;
@@ -1040,14 +1050,15 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 								stopped.add(key);
 								if (reason === "exited") nativeCompletedTurns.set(key, session);
 							},
-							task: `${task}${entry.delegation.verification ? `\n\nAcceptance criteria: ${entry.delegation.verification.criteria}` : ""}${selected ? `\n\nExplicit selected repository map: ${JSON.stringify(workflow.repositories)}. Do not modify other repositories or workspace-root files.` : ""}\n\nFinal answer budget: ${answerBytes} bytes; put conclusions first.`, answerBytes,
+							task: `${task}${entry.delegation.verification ? `\n\nAcceptance criteria: ${entry.delegation.verification.criteria}` : ""}${inWorktree(entry) ? `\n\n${WORKTREE_WRITER_PACKET}` : ""}${selected ? `\n\nExplicit selected repository map: ${JSON.stringify(workflow.repositories)}. Do not modify other repositories or workspace-root files.` : ""}\n\nFinal answer budget: ${answerBytes} bytes; put conclusions first.`, answerBytes,
 							// The saved PID and spawn time let Main signal only this worker after a restart.
 							onSpawn: (session, pid) => releaseAdmission?.effect({ kind: "native-process", entryId: turnId, leasePath: session.leasePath, pid, spawnedAt: Date.now() }),
 							onSession: (session) => {
 								if (!current()) throw new Error("Launching session changed before native start.");
 								// spawnLease: the worker held this lease from spawn, so Main may prove its exit by lease scans after a restart.
 								releaseAdmission?.effect({ kind: "native-intent", entryId: turnId, spawnLease: true, ...session });
-								const evidence: NativeRecord = { taskId, entryId: turnId, access: writes ? "write" : "read", ref: `${ref}.${turnId === entry.id ? entry.index + 1 : entries.length + entry.index + 1}`, display: nativeDisplays[entry.index]!, ...session };
+								const evidence: NativeRecord = { taskId, entryId: turnId, access: writes || entry.delegation.access === "write" ? "write" : "read", ref: `${ref}.${turnId === entry.id ? entry.index + 1 : entries.length + entry.index + 1}`, display: nativeDisplays[entry.index]!, ...session,
+									...(worktree ? { worktree: { path: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit } } : {}) };
 								sessions.set(turnId, session);
 								nativeSessionClaims.add(session.sessionFile);
 								pendingEvidence.set(turnId, evidence);
@@ -1059,15 +1070,24 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 								if (!claimRecovery || turnId !== entry.id) journal?.start(entry.index, turnId === entry.id ? "worker" : "correction");
 								beforeRoleLaunch(latestCtx ?? ctx);
 								const prepared = await prepareDirectLaunch(findRole(loadRoleCatalog(), entry.delegation.role), latestCtx ?? ctx, entry.delegation);
-								if (turnId !== entry.id) return prepared;
-								if (selected) {
+								// The correction turn reuses the worktree of its writer.
+								if (turnId !== entry.id) return worktree ? { ...prepared, cwd: worktree.cwd } : prepared;
+								if (inWorktree(entry)) {
+									const created = worktreeQueue.then(() => createChildWorktree(ctx.cwd, entry.id, runGit, workerSignal, undefined, [entry.delegation.name]));
+									worktreeQueue = created.catch(() => {});
+									const info = await created;
+									if (!info) throw new Error("Worktree writers need a Git repository with a commit at HEAD; no worktree was created.");
+									worktree = info;
+									journal?.worktree(entry.index, { path: info.path, branch: info.branch, baseCommit: info.baseCommit });
+									before = await snapshotCheckout(info.cwd).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
+								} else if (selected) {
 									await resolveWorkspaceScope(ctx.cwd, workflow.repositories!, controller.signal);
 									selectedBefore = new Map(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await snapshotCheckout(repo.root).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)))] as const)));
 								} else before = await snapshotCheckout(ctx.cwd).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
 								states.set(entry.id, { ...states.get(entry.id)!, model: modelReference(prepared.model), thinkingLevel: prepared.thinkingLevel, status: "running" });
 								startWidgetItem(entry.id, taskId, nativeDisplays[entry.index]!, modelReference(prepared.model), prepared.thinkingLevel, ctx);
 								if (prepared.fallback) captureFallbackWarning(pi, ctx, current, controller.signal)(prepared.fallback);
-								return prepared;
+								return worktree ? { ...prepared, cwd: worktree.cwd } : prepared;
 							} });
 						};
 						const workerTask = bindPrerequisites(claimRecovery?.task() ?? entry.delegation.task, claimRecovery?.references ?? entry.references ?? []);
@@ -1121,16 +1141,31 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 							} else acceptanceNote = "\n\nAcceptance checks passed.";
 							verifying = false;
 						}
-						const checkout = selected && selectedBefore ? { kind: "repositories" as const, notes: Object.fromEntries(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await checkoutNote(repo.root, selectedBefore!.get(name), writes)] as const))) } : await checkoutNote(ctx.cwd, before, writes, entry.delegation.paths);
+						let commits: number | undefined;
+						if (worktree) {
+							// A worktree writer succeeds only with committed work and nothing left behind; ignored files may remain.
+							const counted = await runGit(["rev-list", "--count", `${worktree.baseCommit}..${worktree.branch}`], worktree.path);
+							const count = Number(counted.stdout.trim());
+							if (counted.code !== 0 || !/^\d+$/.test(counted.stdout.trim())) throw new Error(`Cannot count commits on ${worktree.branch}: git rev-list exited ${counted.code}: ${counted.stderr.trim().slice(0, 200) || "no diagnostic"}.`);
+							const inspection = await inspectWorktreeDirty(worktree.path, runGit, false);
+							if (inspection.failure) throw new Error(`Cannot prove that worktree ${worktree.path} (branch ${worktree.branch}) is clean: ${inspection.failure}.`);
+							if (count === 0 || inspection.dirty) {
+								throw new Error(`Worktree writer ${[...(count === 0 ? ["made no commit"] : []), ...(inspection.dirty ? ["left uncommitted changes"] : [])].join(" and ")} in ${worktree.path} (branch ${worktree.branch}). The worktree is retained; inspect it before retrying.`);
+							}
+							commits = count;
+						}
+						const checkout = selected && selectedBefore ? { kind: "repositories" as const, notes: Object.fromEntries(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await checkoutNote(repo.root, selectedBefore!.get(name), writes)] as const))) } : await checkoutNote(worktree?.cwd ?? ctx.cwd, before, writes || Boolean(worktree), entry.delegation.paths);
 						if (recoveryOptions) recoveryOutput = output.text;
 						if (graph && output.answerFile) references.set(entry.delegation.name, answerReference(output.answerFile, output.text));
 						journal?.finish(entry.index, true, output.text, output.answerFile);
-						states.set(entry.id, { ...states.get(entry.id)!, status: "succeeded", assistantOutput: output.inline + acceptanceNote, ...(output.answerFile ? { answerFile: output.answerFile } : {}), elapsedMs: Date.now() - started, ...(checkout ? { checkout } : {}) });
+						states.set(entry.id, { ...states.get(entry.id)!, status: "succeeded", assistantOutput: output.inline + acceptanceNote, ...(output.answerFile ? { answerFile: output.answerFile } : {}), elapsedMs: Date.now() - started, ...(checkout ? { checkout } : {}),
+							...(worktree ? { worktree: { path: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit, commits } } : {}) });
 						finishWidgetItem(entry.id, "success");
 						return output.text;
 					} catch (error) {
 						if (writes && !graph && !verifying && error instanceof DirectReportedOutcomeError && error.outcome === "blocked") reportedBlocked.add(entry.id);
-						if (verifying) {
+						// A worktree writer's failed acceptance stays in its own worktree; the checkout and other tasks are unaffected.
+						if (verifying && writes) {
 							stopDispatch = true;
 							local.recovery = "Acceptance did not complete successfully; inspect the edits and close the workflow to release the checkout.";
 						}
@@ -1140,9 +1175,10 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 							else try { for (const session of ownedSessions) await prove(session, () => current() && local.nativeCurrent!() && directTasks.get(taskId) === local); }
 							catch (proofError) { stopDispatch = true; error = new Error(`${boundedError(error).message}; worker termination unproved: ${boundedError(proofError).message}`); }
 						}
-						const checkout = selected && selectedBefore ? { kind: "repositories" as const, notes: Object.fromEntries(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await checkoutNote(repo.root, selectedBefore!.get(name), writes)] as const))) } : await checkoutNote(ctx.cwd, before, writes, entry.delegation.paths);
+						const checkout = selected && selectedBefore ? { kind: "repositories" as const, notes: Object.fromEntries(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await checkoutNote(repo.root, selectedBefore!.get(name), writes)] as const))) } : await checkoutNote(worktree?.cwd ?? ctx.cwd, before, writes || Boolean(worktree), entry.delegation.paths);
 						journal?.finish(entry.index, false, boundedError(error).message);
-						states.set(entry.id, { ...states.get(entry.id)!, status: "rejected", failure: boundedError(error).message, elapsedMs: Date.now() - started, ...(checkout ? { checkout } : {}) });
+						states.set(entry.id, { ...states.get(entry.id)!, status: "rejected", failure: boundedError(error).message, elapsedMs: Date.now() - started, ...(checkout ? { checkout } : {}),
+							...(worktree ? { worktree: { path: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit } } : {}) });
 						finishWidgetItem(entry.id, "failure");
 						throw error;
 					} finally {
@@ -1193,7 +1229,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			}
 			finally { signal?.removeEventListener("abort", abort); }
 		}
-		return { content: [{ type: "text" as const, text: `Native direct ${writes ? "write" : "read"} started · ${ref} · ${taskId}. ${entries.length} task(s); one follow-up will arrive in this session. Use /subagent to cancel. ${writes ? "Checkout admission stays held until completion and process termination are proved." : "Read access is not enforced."}` }], details: { taskId, mode: workflow.mode, entries: entries.map(({ id, index, delegation }) => ({ id, index, name: delegation.name, role: delegation.role })) } };
+		return { content: [{ type: "text" as const, text: `Native direct ${writes ? "write" : writer ? "worktree write" : "read"} started · ${ref} · ${taskId}. ${entries.length} task(s); one follow-up will arrive in this session. Use /subagent to cancel. ${writes ? "Checkout admission stays held until completion and process termination are proved." : writer ? "Worktree writers hold no checkout admission; each result names its branch for git cherry-pick." : "Read access is not enforced."}` }], details: { taskId, mode: workflow.mode, entries: entries.map(({ id, index, delegation }) => ({ id, index, name: delegation.name, role: delegation.role })) } };
 	};
 
 	/** Main's own release of a reservation that no live owner in this process holds: stop every saved lease holder,
@@ -1255,7 +1291,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		promptSnippet: "Delegate a task in the existing checkout",
 		promptGuidelines: [
 			"Keep small mechanical tasks in Main. For direct work supply role, name, task, access. Use dependsOn names in tasks for prerequisites, or pass {previous} through a chain. Scope each brief and verify worker evidence.",
-			"Direct work shares the checkout. Reads run concurrently without a sandbox. Any possible mutation needs write access and reserves the checkout. For direct writers, optional verification runs structured executable and args checks with acceptance criteria, then at most one correction. dryRun previews a task.",
+			"Direct work shares the checkout. Reads run concurrently without a sandbox. Any possible mutation needs write access and reserves the checkout. For two or more independent writers, set isolation \"worktree\" on the request: each writer then commits in its own Git worktree and branch, runs in parallel, and holds no checkout admission; Main integrates each branch with git cherry-pick. For direct writers, optional verification runs structured executable and args checks with acceptance criteria, then at most one correction. dryRun previews a task.",
 			"Print and JSON return the answer inline. Other sessions receive one follow-up. Set wait=true to return inline when Main needs the result immediately. Use continueFrom for a follow-up with the same Role. To stop active work, send mode cancel with its exact workflow id, then inspect partial changes. Cancel also stops and releases a recovered writer reservation that blocks Main after a restart.",
 			MODEL_CLASS_GUIDANCE,
 		],
@@ -1268,7 +1304,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 				if (parsed.mode === "cancel") return { mode: "cancel" as const, id: parsed.id };
 				const dryRun = parsed.dryRun ? { dryRun: true } : {};
 				const workflow = parsed.workflow;
-				const selection = { ...(workflow.repositories ? { repositories: workflow.repositories } : {}), ...(workflow.wait ? { wait: true } : {}) };
+				const selection = { ...(workflow.repositories ? { repositories: workflow.repositories } : {}), ...(workflow.isolation ? { isolation: workflow.isolation } : {}), ...(workflow.wait ? { wait: true } : {}) };
 				if (workflow.mode === "single") return { mode: "direct" as const, ...workflow.delegations[0], ...selection, ...dryRun };
 				if (workflow.mode === "parallel") return { mode: "direct" as const, tasks: workflow.delegations, ...selection, ...dryRun };
 				return { mode: "direct" as const, chain: workflow.delegations, ...selection, ...dryRun };

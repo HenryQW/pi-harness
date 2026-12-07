@@ -10,7 +10,7 @@ Requires Pi 1.8.0 or later in the 1.x series.
 pi install npm:@henryqw/pi-subagent
 ```
 
-Configure the required role profiles with `/task-models`. Pi shows workers in the current terminal. Shared-checkout writes require `lsof` for process checks.
+Configure the required role profiles with `/task-models`. Pi shows workers in the current terminal. Direct writes, including worktree writers, require `lsof` for process checks.
 
 ## Use
 
@@ -37,6 +37,23 @@ A writer can correct one failed check if the workflow has corrections left. Set 
   "name": "Repair token refresh",
   "access": "write",
   "task": "Repair token refresh and run its tests. Report the changes and results."
+}
+```
+
+### Worktree writers
+
+Set `isolation` to `"worktree"` to run two or more independent writers in parallel. Each writer works in its own Git worktree on its own branch, created from your `HEAD`. A worktree writer holds no checkout admission, so you can keep working in your checkout.
+
+A worktree writer must commit all its changes. The task fails if the branch has no new commit or the worktree has uncommitted changes. The result names the worktree and branch, and gives the `git cherry-pick` command to integrate it. The extension never merges, removes, or deletes a worktree. Ignored files such as `node_modules` are not in a new worktree.
+
+```json
+{
+  "mode": "direct",
+  "isolation": "worktree",
+  "tasks": [
+    { "role": "implementer", "name": "Fix parser", "access": "write", "task": "Fix the parser bug, run its tests, and commit." },
+    { "role": "implementer", "name": "Fix renderer", "access": "write", "task": "Fix the renderer bug, run its tests, and commit." }
+  ]
 }
 ```
 

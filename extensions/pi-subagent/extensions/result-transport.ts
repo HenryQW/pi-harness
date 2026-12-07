@@ -36,7 +36,24 @@ export type WorkflowTransportEntry = {
 	partialOutput?: string;
 	/** Write-request change report or read-request stale-checkout warning for a launched task. */
 	checkout?: CheckoutNote;
+	/** A worktree writer's retained worktree; `commits` is set when it succeeded. */
+	worktree?: WorktreeResult;
 };
+
+export type WorktreeResult = { path: string; branch: string; baseCommit: string; commits?: number };
+
+const shellWord = (value: string) => /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+
+/** Main integrates a succeeded worktree writer itself; nothing is merged or removed automatically. */
+export function worktreeLines(worktree: WorktreeResult): string[] {
+	const path = shellWord(worktree.path), branch = shellWord(worktree.branch);
+	if (worktree.commits === undefined) return [`Worktree retained: ${worktree.path} · branch ${worktree.branch} · base ${worktree.baseCommit.slice(0, 12)}`];
+	return [
+		`Worktree: ${worktree.path} · branch ${worktree.branch} · ${worktree.commits} commit(s) on ${worktree.baseCommit.slice(0, 12)}`,
+		`Integrate: git cherry-pick ${worktree.baseCommit}..${branch}`,
+		`Clean up after integration: git worktree remove ${path} && git branch -D ${branch}`,
+	];
+}
 
 export type WorkflowTransportEntryDetails = Omit<WorkflowTransportEntry, "assistantOutput" | "failure" | "partialOutput"> & { summary?: string };
 
@@ -195,6 +212,13 @@ export function formatWorkflowResult(mode: WorkflowMode, entries: readonly Workf
 				...checkoutLines(entry.checkout).map((line) => `  ${line}`),
 			] : []),
 		] : []),
+		...(positioned.some(({ entry }) => entry.worktree) ? [
+			"Worktree writers (not merged; Main integrates each branch):",
+			...positioned.flatMap(({ entry, position }) => entry.worktree ? [
+				`- [${position}/${ordered.length}] ${entry.name} · ${entry.role}:`,
+				...worktreeLines(entry.worktree).map((line) => `  ${line}`),
+			] : []),
+		] : []),
 		...(evidence.length ? [
 			"Results:",
 			...evidence.flatMap(({ heading, preview }) => [heading, preview]),
@@ -229,6 +253,7 @@ export function formatWorkflowResult(mode: WorkflowMode, entries: readonly Workf
 					...(entry.cost === undefined ? {} : { cost: entry.cost }),
 					...(entry.elapsedMs === undefined ? {} : { elapsedMs: entry.elapsedMs }),
 					...(entry.checkout === undefined ? {} : { checkout: entry.checkout }),
+					...(entry.worktree === undefined ? {} : { worktree: entry.worktree }),
 					...(entry.answerFile === undefined ? {} : { answerFile: entry.answerFile }),
 				};
 			}),

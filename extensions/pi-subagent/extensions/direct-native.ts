@@ -23,7 +23,8 @@ export async function runNativeDirect(input: {
 	requireSuccess: boolean;
 	onProcessEnd: (reason: "not-started" | "exited") => void;
 	onSpawn?: (session: NativeSession, pid: number) => void;
-	prepare: () => Promise<PreparedRoleLaunch>;
+	/** `cwd` overrides the launch directory, such as a worktree created during preparation. */
+	prepare: () => Promise<PreparedRoleLaunch & { cwd?: string }>;
 	source?: NativeSession;
 	onSession: (session: NativeSession) => void;
 	onTokens: (tokens: number) => void;
@@ -41,6 +42,7 @@ export async function runNativeDirect(input: {
 		const result = await input.executor.run({ signal: input.signal, retryReadOnlySpawn: !input.write, onProcessEnd: (reason) => { closeDescriptor(); input.onProcessEnd(reason); }, onSpawn: (pid) => input.onSpawn?.(session, pid), onTokens: input.onTokens, onActivity: input.onActivity, prepare: async () => {
 			const prepared = await input.prepare();
 			input.signal.throwIfAborted();
+			const cwd = prepared.cwd ?? input.cwd;
 			const directory = input.source ? dirname(input.source.sessionFile) : await mkdtemp(join(tmpdir(), "pi-subagent-native-"));
 			const turn = randomBytes(16).toString("hex");
 			const leasePath = input.source?.leasePath ?? join(directory, "process.lease");
@@ -50,7 +52,7 @@ export async function runNativeDirect(input: {
 			descriptor = openSync(leasePath, constants.O_RDONLY | constants.O_NOFOLLOW);
 			const opened = fstatSync(descriptor, { bigint: true });
 			if (String(opened.dev) !== leaseIdentity.device || String(opened.ino) !== leaseIdentity.inode) throw new Error("Opened process lease differs from its saved identity.");
-			session = { sessionFile: input.source?.sessionFile ?? join(directory, "session.jsonl"), leasePath, leaseIdentity, turn, cwd: input.cwd, role: input.role };
+			session = { sessionFile: input.source?.sessionFile ?? join(directory, "session.jsonl"), leasePath, leaseIdentity, turn, cwd, role: input.role };
 			let task = input.task;
 			const reader = directTaskReader(task, prepared.tools);
 			if (reader) {
@@ -68,7 +70,7 @@ export async function runNativeDirect(input: {
 			if (args.length !== transient.launch.args.length - 1) throw new Error("Role launch must contain exactly one --no-session option.");
 			input.signal.throwIfAborted();
 			input.onSession(session);
-			return { launch: { args: [...args, "--session", session.sessionFile], env: { ...prepared.env, [PI_SUBAGENT_PROCESS_LEASE]: leasePath } }, task: prompt.slice(6), cwd: input.cwd, leaseFd: descriptor };
+			return { launch: { args: [...args, "--session", session.sessionFile], env: { ...prepared.env, [PI_SUBAGENT_PROCESS_LEASE]: leasePath } }, task: prompt.slice(6), cwd, leaseFd: descriptor };
 		} });
 		if (result.usage) input.onUsage(result.usage);
 		if (result.outcome !== "success") throw new Error(result.errorMessage || result.stderr || `Native Pi exited with ${result.exitCode} (${result.stopReason ?? "unknown"}).`);

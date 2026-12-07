@@ -17,6 +17,8 @@ import {
 	parseWorkflow as parseDirectWorkflow,
 	runForegroundWorkflow as runEntries,
 	runDependencyGraph,
+	holdsCheckout,
+	writesCheckout,
 	type DelegationRunner,
 	type ParsedWorkflow,
 } from "../extensions/workflow.ts";
@@ -430,6 +432,40 @@ test("graph dispatch starts ready readers and excludes writers until all workers
 	await setImmediate(); assert.equal(started.at(-1), "after");
 	gates.get("after")!.resolve("done");
 	await running;
+});
+
+test("isolation worktree is a request option for single and tasks writers only", () => {
+	const writer = { ...delegation(), access: "write" as const };
+	const single = parseWorkflow({ ...writer, isolation: "worktree" });
+	assert.equal(single.isolation, "worktree");
+	assert.equal(writesCheckout(single), false);
+	assert.equal(parseWorkflow({ tasks: [writer, { ...delegation(), name: "Reader" }], isolation: "worktree" }).isolation, "worktree");
+	assert.equal(parseWorkflow({ tasks: [{ ...writer, dependsOn: [] }], isolation: "worktree" }).isolation, "worktree");
+	assert.throws(() => parseWorkflow({ chain: [writer], isolation: "worktree" }), /not available for chain/);
+	assert.throws(() => parseWorkflow({ tasks: [writer], repositories: { app: "/tmp/app" }, isolation: "worktree" }), /not available with repositories/);
+	assert.throws(() => parseWorkflow({ tasks: [delegation()], isolation: "worktree" }), /requires at least one task with access "write"/);
+	assert.throws(() => parseWorkflow({ ...delegation(), isolation: "worktree" }), /requires at least one task with access "write"/);
+	assert.throws(() => parseWorkflow({ ...writer, isolation: "branch" }), /declared tool schema/);
+	assert.ok(Check(DelegateTaskParameters, { mode: "direct", ...writer, isolation: "worktree" }));
+});
+
+test("graph overlaps worktree writers with readers but keeps checkout writers exclusive", async () => {
+	for (const isolation of ["worktree", undefined] as const) {
+		const item = (name: string, access: "read" | "write") => ({ ...delegation(), name, access, dependsOn: [] });
+		const workflow = parseWorkflow({ tasks: [item("one", "write"), item("two", "write"), item("reader", "read")], ...(isolation ? { isolation } : {}) });
+		const gates = new Map(workflow.delegations.map(({ name }) => [name, deferred<string>()]));
+		const started: string[] = [];
+		const running = runDependencyGraph(identifyWorkflowEntries("graph", workflow), ({ delegation: task }) => {
+			started.push(task.name);
+			return gates.get(task.name)!.promise;
+		}, () => assert.fail("unexpected blocked task"), undefined, undefined, undefined, (task) => holdsCheckout(workflow, task));
+		await setImmediate();
+		if (isolation) assert.deepEqual(started, ["one", "two", "reader"], "worktree writers and the reader run together");
+		else assert.deepEqual(started, ["one"], "a checkout writer runs alone");
+		for (const name of ["one", "two", "reader"]) { gates.get(name)!.resolve("done"); await setImmediate(); }
+		await running;
+		assert.equal(started.length, 3);
+	}
 });
 
 test("graph blocks descendants and continues unrelated branches after failure", async () => {

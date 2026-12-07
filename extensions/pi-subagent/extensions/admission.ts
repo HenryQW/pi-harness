@@ -158,7 +158,8 @@ function replay(entries: readonly SessionEntry[]): Map<string, Record> {
 		if (entry.type !== "custom" || !["subagent-direct-tab", "subagent-direct-allocation", "subagent-direct-native"].includes(entry.customType)) continue;
 		const tab = entry.data as any;
 		if (!tab || !text(tab.taskId)) throw new Error("Malformed legacy direct worker record.");
-		if (tasks.has(tab.taskId) || tab.access === "read") continue;
+		// A worktree writer never holds Main's checkout, so it has no admission journal.
+		if (tasks.has(tab.taskId) || tab.access === "read" || (entry.customType === "subagent-direct-native" && tab.worktree)) continue;
 		const completed = entry.customType === "subagent-direct-tab" && entries.slice(index + 1).some((result) => {
 			if (result.type !== "custom_message" || result.customType !== "subagent-direct-result") return false;
 			const details = result.details as any;

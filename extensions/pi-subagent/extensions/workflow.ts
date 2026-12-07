@@ -31,6 +31,8 @@ export const DIRECT_ACCESS = ["read", "write"] as const;
 export type DirectAccess = (typeof DIRECT_ACCESS)[number];
 const ACCESS_GUIDANCE = `Declare "write" when the task may change files, Git state, or external resources, otherwise "read". "read" is not enforced (no sandbox): it skips checkout admission and runs concurrently.`;
 const AccessSchema = Type.Enum(DIRECT_ACCESS, { type: "string", description: "Use write for any potential mutation. Read is unsandboxed." });
+export const DIRECT_ISOLATION = ["worktree"] as const;
+const IsolationSchema = Type.Enum(DIRECT_ISOLATION, { type: "string", description: "Run every write task in its own Git worktree and branch. Writers then run in parallel without checkout admission; Main integrates each branch with git cherry-pick. Not for chain or repositories." });
 const DryRunSchema = Type.Boolean({ description: "Validate and preview without launching." });
 const ContinueFromSchema = Type.String({ pattern: "^D[1-9][0-9]*\\.[1-9][0-9]*$", description: "Resume the same Role and saved session, such as D7.1." });
 
@@ -72,6 +74,7 @@ export const DirectWorkflowSchema = Type.Object({
 	mode: Type.Literal("direct"),
 	wait: Type.Optional(Type.Boolean({ description: "Direct mode only. Return the result in this call." })),
 	repositories: Type.Optional(RepositorySelectionSchema),
+	isolation: Type.Optional(IsolationSchema),
 	role: Type.Optional(RoleSchema),
 	name: Type.Optional(TaskNameSchema),
 	task: Type.Optional(TaskSchema),
@@ -104,7 +107,7 @@ export type WorkflowMode = "single" | "parallel" | "chain";
 export type ParsedWorkflow = (
 	| { mode: "single"; delegations: [Delegation] }
 	| { mode: "parallel"; delegations: Delegation[] }
-	| { mode: "chain"; delegations: Delegation[] }) & { repositories?: RepositorySelection; wait?: true };
+	| { mode: "chain"; delegations: Delegation[] }) & { repositories?: RepositorySelection; wait?: true; isolation?: "worktree" };
 export type ParsedDelegateTask = ({ mode: "cancel"; id: string } | { mode: "direct"; workflow: ParsedWorkflow }) & { dryRun: boolean };
 
 type DirectInput = Static<typeof DirectWorkflowSchema>;
@@ -197,6 +200,12 @@ export function parseWorkflow(value: unknown): ParsedWorkflow {
 		: { mode, delegations: input.chain!.map((item, index) => normalizeDelegation(item, `chain[${index}]`)) };
 	if (mode === "parallel" && workflow.delegations.some(({ dependsOn }) => dependsOn !== undefined)) validateGraph(workflow.delegations);
 	if (input.wait) workflow.wait = true;
+	if (input.isolation) {
+		if (mode === "chain") throw new Error('isolation "worktree" is not available for chain; use tasks with dependsOn for ordered writers.');
+		if (input.repositories) throw new Error('isolation "worktree" is not available with repositories; it isolates writers of the current checkout only.');
+		if (!hasWriter(workflow)) throw new Error('isolation "worktree" requires at least one task with access "write"; readers already share the checkout.');
+		workflow.isolation = input.isolation;
+	}
 	if (input.repositories) {
 		workflow.repositories = parseRepositorySelection(input.repositories);
 		if (workflow.delegations.some((task) => task.continueFrom || task.paths)) throw new Error("Selected direct repositories do not support continueFrom or paths; use the repository-labelled change report and explicit task scope.");
@@ -238,14 +247,14 @@ function validateGraph(delegations: readonly Delegation[]): void {
 	for (const name of byName.keys()) visit(name);
 }
 
-/** A task holds Main's checkout when it may write. */
-export const holdsCheckout = (_workflow: Partial<ParsedWorkflow>, delegation: Pick<Delegation, "access">): boolean =>
-	delegation.access === "write";
+/** A task holds Main's checkout when it may write and does not run in its own worktree. */
+export const holdsCheckout = (workflow: Pick<ParsedWorkflow, "isolation">, delegation: Pick<Delegation, "access">): boolean =>
+	delegation.access === "write" && workflow.isolation !== "worktree";
 
 /** Checkout admission, the serial writer loop, and graph writer exclusion apply only to checkout holders. */
 export const writesCheckout = (workflow: ParsedWorkflow): boolean => workflow.delegations.some((delegation) => holdsCheckout(workflow, delegation));
 
-/** Any writer: success proof, termination proof, and no automatic restart dispatch. */
+/** Any writer, in Main's checkout or a worktree: success proof, termination proof, and no automatic restart dispatch. */
 export const hasWriter = (workflow: Pick<ParsedWorkflow, "delegations">): boolean => workflow.delegations.some(({ access }) => access === "write");
 
 /** `dryRun` is a tool-call option, not part of the direct workflow or the durable isolated request. */
