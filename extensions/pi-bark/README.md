@@ -73,7 +73,7 @@ The last agent response decides the outcome: provider errors mean failure; succe
 
 Cancelled runs, including Escape, and cancelled compactions send no settled notification. Input notifications and `/copyb` remain available. A new run cancels a pending settled notification.
 
-Status notifications contain the Pi session name (`Unnamed` if unset), but no prompt, agent output, or error text. With `pi-mux-tools`, Herdr shows the same name. pi-bark never calls Herdr or reads its state.
+Status notifications contain the Pi session name (`Unnamed` if unset), but no prompt, agent output, or error text. With `pi-mux-tools`, Herdr or Rex shows the same name. pi-bark never calls Herdr or Rex, or reads their state.
 
 Automatic notifications default to enabled. Run `/bark off` or `/bark on` for a CWD override; `/bark inherit` removes it. `/bark default off` changes the default for CWDs without overrides. These global config settings do not affect `/copyb`.
 
