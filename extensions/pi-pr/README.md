@@ -97,6 +97,8 @@ To delegate publication, delegate before a workflow starts. Pass the authorized 
 
 Run identifiers (IDs) are session-local. An active parent workflow stays parent-owned; parent and child must not publish concurrently. A foreign or stale run ID stops the call; it does not start a new workflow.
 
+A run ends at ordinary settlement when a model turn ends without a queued route continuation. This applies also when another extension, such as a goal, continues the agent, so a stopped run cannot block a later entry. A live update-branch conflict stays active for its resolution.
+
 A run that ended at ordinary settlement in this session can use a fresh entry within the original still-valid scoped authorization. This includes publication after an incomplete `/pr` run if the original instruction already permits that work; no new approval is needed. Failure or cancellation requires result and journal inspection first. Fresh entries never bypass recovery or replay uncertain actions. After `prepare`, continue the route steps; preparation is not completion.
 
 Direct workers must keep their required JSON completion object, with the PR URL in `answer`, instead of a plain URL.
@@ -192,7 +194,7 @@ Required checks are read for the exact head. If a required check sets an integra
 | Configured draft, closed, merged, or required human review | Report without changes. Human-review waits never poll. |
 | Merge-ready | Ask for confirmation with PR number, URL, short head OID, base ref, and `mergeMethod`. Declining or no UI leaves the PR unchanged. A `lifecycle` entry with `agentMerge: true` merges without confirmation. |
 
-Creation permits fork heads on the same GitHub host and source. Other fork relationships, published refs without PRs, multiple candidate remotes/PRs, and unsafe push configuration block creation. The base ref can move during creation. Creation does not merge, rebase, or change the base branch. Configured PR targets retain their upstream settings.
+Creation permits fork heads on the same GitHub host and source. A configured branch whose HEAD still contains the head of its squashed or rebased PR, merged into the same base, blocks creation; start a new branch from the base. A merge-commit history does not block. Other fork relationships, published refs without PRs, multiple candidate remotes/PRs, and unsafe push configuration block creation. The base ref can move during creation. Creation does not merge, rebase, or change the base branch. Configured PR targets retain their upstream settings.
 
 ### Feedback sweeps
 

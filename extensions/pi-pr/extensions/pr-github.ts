@@ -42,6 +42,8 @@ const CODEX_BLOCKING_BADGE = /!\[P[01] Badge\]\(/;
 const CODEX_SUMMARY_MARKER = "<!-- codex-pull-request-review-summary -->";
 /** A Code Review row of the summary table: its Status cell, then the short SHA of the reviewed head in the Commit cell. */
 const CODEX_SUMMARY_ROW = /^\|[^|\n]*\*\*Code Review\*\*[^|\n]*\|([^|\n]*)\|\s*`([0-9a-f]{7,64})`\s*\|/gim;
+// A repository's pullRequests have it as their base repository; baseRefName narrows them to the creation base.
+const MERGED_HEAD_QUERY = "query($owner:String!,$name:String!,$head:String!,$base:String!,$endCursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(headRefName:$head,baseRefName:$base,states:MERGED,first:100,after:$endCursor){nodes{url baseRefName headRefOid headRepository{nameWithOwner}}pageInfo{hasNextPage endCursor}}}}";
 const BASE_REF_QUERY = "query($owner:String!,$name:String!,$qualifiedName:String!){repository(owner:$owner,name:$name){nameWithOwner ref(qualifiedName:$qualifiedName){name target{oid}}}}";
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 /** The repository ruleset endpoint reports `current_user_can_bypass` only for these sources. */
@@ -1218,14 +1220,89 @@ export async function preflightPullRequestCreation(
 	return result.preflight;
 }
 
+async function isAncestor(
+	pi: Pick<ExtensionAPI, "exec">,
+	context: PullRequestLoadContext,
+	ancestor: string,
+	descendant: string,
+): Promise<boolean | null> {
+	const result = await invoke(pi, context, "Compare merged head", "git", ["merge-base", "--is-ancestor", ancestor, descendant]);
+	return result.code === 0 ? true : result.code === 1 ? false : null;
+}
+
+// A squash or rebase merge leaves the merged head outside the base. When local HEAD still contains
+// that head, a new pull request from this branch would replay the merged commits.
+async function findReplayedMergedPullRequests(
+	pi: Pick<ExtensionAPI, "exec">,
+	context: PullRequestLoadContext,
+	target: PullRequestTarget,
+	preflight: PullRequestCreationPreflight,
+): Promise<URL[]> {
+	const action = "Find merged pull requests";
+	const replayed: URL[] = [];
+	for (const { url, head } of await readMergedPullRequests(pi, context, target, preflight)) {
+		// Git reports an absent commit as an error; HEAD cannot contain a commit that is absent.
+		if (await isAncestor(pi, context, head, preflight.head) !== true) continue;
+		const inBase = await isAncestor(pi, context, head, preflight.base.oid);
+		if (inBase === null) fail(action, "cannot compare the merged head with the base");
+		if (!inBase) replayed.push(url);
+	}
+	return replayed;
+}
+
+// Merged pull requests from this head into the creation base. The ref search cannot list them after the
+// ref is deleted, and it does not name each base ref.
+async function readMergedPullRequests(
+	pi: Pick<ExtensionAPI, "exec">,
+	context: PullRequestLoadContext,
+	target: PullRequestTarget,
+	preflight: PullRequestCreationPreflight,
+): Promise<{ url: URL; head: string }[]> {
+	const action = "Find merged pull requests";
+	const [owner, name] = preflight.base.repository.split("/");
+	const merged: { url: URL; head: string }[] = [];
+	let endCursor: string | null = null;
+	for (let pageIndex = 0; pageIndex < PR_DISCOVERY_MAX_PAGES; pageIndex += 1) {
+		const args = [
+			"api", "graphql", "--hostname", preflight.base.host, "-f", `query=${MERGED_HEAD_QUERY}`,
+			"-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `head=${target.ref}`, "-F", `base=${preflight.base.ref}`,
+		];
+		if (endCursor !== null) args.push("-F", `endCursor=${endCursor}`);
+		const page = parseJson((await execute(pi, context, action, "gh", args)).stdout, action);
+		const repository = isRecord(page) && isRecord(page.data) ? page.data.repository : undefined;
+		const search = isRecord(repository) ? repository.pullRequests : undefined;
+		if (!isRecord(repository) || !isRecord(search) || !Array.isArray(search.nodes) || !isRecord(search.pageInfo) ||
+			typeof search.pageInfo.hasNextPage !== "boolean") fail(action, "invalid GitHub CLI output");
+		if (normalizeRepository(repositoryName(repository.nameWithOwner, action, "repository.nameWithOwner")) !==
+			normalizeRepository(preflight.base.repository)) fail(action, "repository does not match creation base");
+		for (const node of search.nodes) {
+			if (!isRecord(node)) fail(action, "invalid GitHub CLI output");
+			if (text(node.baseRefName, action, "base ref") !== preflight.base.ref) fail(action, "base ref does not match creation base");
+			// A deleted head repository cannot be this branch's target.
+			if (!isRecord(node.headRepository)) continue;
+			if (normalizeRepository(repositoryName(node.headRepository.nameWithOwner, action, "head repository")) !==
+				normalizeRepository(target.repository)) continue;
+			merged.push({ url: parseHttpUrl(node.url, action, "url"), head: oid(node.headRefOid, action, "head OID") });
+		}
+		if (!search.pageInfo.hasNextPage) return merged;
+		endCursor = text(search.pageInfo.endCursor, action, "endCursor");
+	}
+	return fail(action, "GitHub pull request result cap reached");
+}
+
 async function creationDiscovery(
 	pi: Pick<ExtensionAPI, "exec">,
 	context: PullRequestLoadContext,
 	target: PullRequestTarget,
 	identity?: CreationIdentity,
+	guardMergedHead = false,
 ): Promise<CurrentPullRequestDiscovery> {
 	const captured = identity ?? await captureCreationIdentity(pi, context, target);
 	const result = await preflightCreation(pi, context, captured);
+	if (guardMergedHead && result.kind === "distinct-ref") {
+		const urls = await findReplayedMergedPullRequests(pi, context, target, result.preflight);
+		if (urls.length) return { kind: "blocked", issue: { kind: "merged-head", urls } };
+	}
 	return {
 		kind: "none",
 		creationTarget: target,
@@ -2122,7 +2199,8 @@ export async function loadCurrentPullRequest(
 		candidate = loaded;
 	} else {
 		if (creationIdentity !== undefined) fail("Read creation target", "target changed");
-		return await creationDiscovery(pi, context, publicTarget(pushTarget));
+		// A configured branch without an open PR often held a PR that has merged since.
+		return await creationDiscovery(pi, context, publicTarget(pushTarget), undefined, true);
 	}
 
 	return {

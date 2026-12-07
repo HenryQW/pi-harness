@@ -245,6 +245,13 @@ type WorkflowContext =
 	| (WorkflowContextBase & { route: "publish-work"; workflow: PullRequestWorkPublisher; authority: CurrentPullRequest; replan?: string })
 	| (WorkflowContextBase & { route: "sweep"; workflow: SweepWorkflow; authority: CurrentPullRequest; replan?: string })
 	| (WorkflowContextBase & { route: "fix-ci"; workflow: FixCiWorkflow; authority: CurrentPullRequest; replan?: string });
+// What a settlement ended: a workflow invocation, a used helper, and whether either was a create run.
+type WorkflowSettlement = { workflow: boolean; helper: boolean; create: boolean };
+const mergeSettlements = (left: WorkflowSettlement | undefined, right: WorkflowSettlement): WorkflowSettlement => ({
+	workflow: right.workflow || (left?.workflow ?? false),
+	helper: right.helper || (left?.helper ?? false),
+	create: right.create || (left?.create ?? false),
+});
 
 type PullRequestExtensionDependencies = {
 	loadCurrentPullRequest?: typeof loadCurrentPullRequest;
@@ -456,6 +463,9 @@ export default function pullRequestExtension(
 	let commandGeneration = 0;
 	let prRun = new PrRun();
 	let workflowContext: WorkflowContext | undefined;
+	let boundarySettlement: WorkflowSettlement | undefined;
+	// A boundary settles a run only after a model turn could have continued it.
+	let turnSinceBoundary = false;
 	const endedRuns = new Map<string, { failed: boolean; scoped: boolean }>();
 	const standaloneCommits = new Map<string, { committer: GitCommitter; controller: AbortController }>();
 	const activeInvocations = new Map<number, "routing" | "resolved" | "create-workflow" | "workflow">();
@@ -1003,6 +1013,8 @@ export default function pullRequestExtension(
 		commandGeneration = 0;
 		prRun = new PrRun();
 		clearWorkflow(workflowContext);
+		boundarySettlement = undefined;
+		turnSinceBoundary = false;
 		endedRuns.clear();
 		activeInvocations.clear();
 		stopRoutingSpinner();
@@ -1122,12 +1134,47 @@ export default function pullRequestExtension(
 
 	pi.on("session_shutdown", stop);
 
+	// Ends the run that a model stop leaves without a continuation. A live conflict stays for the user's resolution.
+	const settleWorkflow = async (aborted: boolean): Promise<WorkflowSettlement | undefined> => {
+		const selected = workflowContext;
+		const helperSettled = selected?.usedSinceSettlement ?? false;
+		if (selected && aborted) selected.failed = true;
+		const retainConflict = selected?.route === "update-branch" && !selected.failed &&
+			selected.workflow.state.phase === "conflict-awaiting-user" && !selected.completed && !selected.controller.signal.aborted && await selected.workflow.hasLiveConflict();
+		if (selected !== workflowContext) return undefined;
+		const settlement: WorkflowSettlement = { workflow: false, helper: helperSettled, create: helperSettled && selected?.route === "create" };
+		for (const [invocation, phase] of activeInvocations) {
+			if (phase !== "workflow" && phase !== "create-workflow") continue;
+			if (!retainConflict) activeInvocations.delete(invocation);
+			settlement.workflow = true;
+			if (phase === "create-workflow") settlement.create = true;
+		}
+		if (selected) {
+			if (retainConflict) selected.usedSinceSettlement = false;
+			else clearWorkflow(selected);
+		}
+		return settlement;
+	};
+
+	pi.on("turn_start", () => { turnSinceBoundary = true; });
+
 	pi.on("agent_before_settle", async (event, ctx) => {
+		const turned = turnSinceBoundary;
+		turnSinceBoundary = false;
 		const selected = workflowContext;
 		if (selected && event.outcome !== "completed") selected.failed = true;
-		const replanning = selected !== undefined && selected.route !== "create" && selected.replan !== undefined;
-		if (event.outcome !== "completed" || !selected || selected.failed ||
-			(!selected.completed && !selected.queuedPrompt && !replanning) || selected.sessionGeneration !== sessionGeneration) return;
+		if (!selected || selected.sessionGeneration !== sessionGeneration) return;
+		const replanning = selected.route !== "create" && selected.replan !== undefined;
+		if (selected.failed || (!selected.completed && !selected.queuedPrompt && !replanning)) {
+			if (!turned) return;
+			// Another extension, such as a goal, can continue the agent past this boundary, and then
+			// agent_settled does not fire. Settle here so that the stopped run cannot block a later entry.
+			const settlement = await settleWorkflow(false);
+			if (!settlement) return;
+			boundarySettlement = mergeSettlements(boundarySettlement, settlement);
+			if (ctx.hasUI) reconcileWidget(ctx);
+			return;
+		}
 		const invocation = [...activeInvocations].find(([, phase]) => phase === "workflow" || phase === "create-workflow")?.[0];
 		if (invocation === undefined) return;
 		const generation = sessionGeneration;
@@ -1232,24 +1279,12 @@ export default function pullRequestExtension(
 
 	pi.on("agent_settled", async (event, ctx) => {
 		if (!ctx.isIdle()) return;
-		const selected = workflowContext;
-		const helperSettled = selected?.usedSinceSettlement ?? false;
-		if (selected && event.aborted) selected.failed = true;
-		const retainConflict = selected?.route === "update-branch" && !selected.failed &&
-			selected.workflow.state.phase === "conflict-awaiting-user" && !selected.completed && !selected.controller.signal.aborted && await selected.workflow.hasLiveConflict();
-		if (selected !== workflowContext) return;
-		let workflowSettled = false;
-		let createWorkflowSettled = false;
-		for (const [invocation, phase] of activeInvocations) {
-			if (phase !== "workflow" && phase !== "create-workflow") continue;
-			if (!retainConflict) activeInvocations.delete(invocation);
-			workflowSettled = true;
-			if (phase === "create-workflow") createWorkflowSettled = true;
-		}
-		if (selected) {
-			if (retainConflict) selected.usedSinceSettlement = false;
-			else clearWorkflow(selected);
-		}
+		const generation = sessionGeneration;
+		const settled = await settleWorkflow(event.aborted);
+		if (!settled || generation !== sessionGeneration) return;
+		// A boundary settlement defers its display refresh to this idle point.
+		const { workflow: workflowSettled, helper: helperSettled, create: createSettled } = mergeSettlements(boundarySettlement, settled);
+		boundarySettlement = undefined;
 		if (!ctx.hasUI || !context) return;
 		const delegatedRefresh = delegatedWorkPending && lastDiscovery !== "inactive";
 		delegatedWorkPending = false;
@@ -1259,7 +1294,7 @@ export default function pullRequestExtension(
 			return;
 		}
 		cancelRefresh();
-		if (createWorkflowSettled || helperSettled && selected?.route === "create") pendingWorkspaceRename = true;
+		if (createSettled) pendingWorkspaceRename = true;
 		await refresh().catch(reportRefreshFailure);
 	});
 

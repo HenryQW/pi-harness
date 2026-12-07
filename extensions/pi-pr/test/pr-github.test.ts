@@ -48,6 +48,9 @@ type CommandCall = {
 
 type HarnessOptions = {
 	branch?: string;
+	// Merged PRs for the creation head ref, and `git merge-base --is-ancestor` exit codes by "ancestor descendant".
+	mergedHeads?: Record<string, unknown>[][];
+	mergedAncestry?: Record<string, number>;
 	branchResult?: ReturnType<typeof result>;
 	candidates?: Record<string, unknown>[];
 	searchCandidates?: Record<string, unknown>[];
@@ -422,6 +425,18 @@ function harness(options: HarnessOptions = {}) {
 					const ref = args.find((arg) => arg.startsWith("qualifiedName=refs/heads/"))?.slice("qualifiedName=refs/heads/".length) ?? "";
 					return result(candidateSearchOutput(options.searchCandidates ?? candidates, offset, `${owner}/${name}`, ref));
 				}
+				if (query.includes("states:MERGED")) {
+					const owner = args.find((arg) => arg.startsWith("owner="))?.slice("owner=".length) ?? "";
+					const name = args.find((arg) => arg.startsWith("name="))?.slice("name=".length) ?? "";
+					// Like GitHub, filter by the base ref argument and page by cursor.
+					const base = args.find((arg) => arg.startsWith("base="))?.slice("base=".length);
+					const index = Number(args.find((arg) => arg.startsWith("endCursor="))?.slice("endCursor=page-".length) ?? 0);
+					const pages = options.mergedHeads ?? [[]];
+					const nodes = (pages[index] ?? []).filter((node) => node.baseRefName === base);
+					const hasNextPage = index + 1 < pages.length;
+					return result(JSON.stringify({ data: { repository: { nameWithOwner: `${owner}/${name}`, pullRequests: { nodes,
+						pageInfo: { hasNextPage, endCursor: hasNextPage ? `page-${index + 1}` : null } } } } }));
+				}
 				if (query.includes("reviewThreads")) {
 					return result(options.threads ?? reviewThreadOutput(reviewThreadPage([])));
 				}
@@ -447,6 +462,8 @@ function harness(options: HarnessOptions = {}) {
 			if (command === "git" && args[0] === "merge-base" && args[1] === "--is-ancestor") {
 				if (options.ancestryResult) return options.ancestryResult;
 				const [left, right] = args.slice(2);
+				const merged = options.mergedAncestry?.[`${left} ${right}`];
+				if (merged !== undefined) return result("", merged);
 				if (ancestry === "behind" && left === localHead && right === REMOTE_HEAD) return result();
 				if (ancestry === "ahead" && left === REMOTE_HEAD && right === localHead) return result();
 				return result("", 1);
@@ -1827,6 +1844,36 @@ test("does not fall back to local HEAD when the remote push ref is absent", asyn
 	assert.equal(calls.some(({ command, args }) => command === "git" && args[0] === "status"), true);
 });
 
+// Issue 681: a squash merge with branch auto-delete left a configured branch that routed to create.
+for (const [name, inBase, expected, deleted, base, page] of [
+	["squash or rebase merge", 1, "blocked", true, "main", 0],
+	["merge commit", 0, "none", true, "main", 0],
+	["squash merge, ref still listed", 1, "blocked", false, "main", 0],
+	// A PR into another base did not merge into the creation base, so it is no replay.
+	["merged into another base", 1, "none", true, "develop", 0],
+	["match on a later page", 1, "blocked", true, "main", 1],
+] as const) {
+	test(`creation after a merged PR on the configured ref: ${name}`, async () => {
+		const mergedHead = "d".repeat(40), otherHead = "e".repeat(40);
+		const url = "https://github.com/acme/fork/pull/61";
+		const listed = pullRequest({ url, number: 61, state: "MERGED", headRefOid: mergedHead });
+		const match = { url, baseRefName: base, headRefOid: mergedHead, headRepository: { nameWithOwner: "acme/fork" } };
+		// Another repository's branch of the same name is not this target, although HEAD contains its head.
+		const other = { url: "https://github.com/acme/fork/pull/7", baseRefName: "main", headRefOid: otherHead, headRepository: { nameWithOwner: "other/fork" } };
+		const { pi, context } = harness({
+			candidates: deleted ? [] : [listed], remoteHead: deleted ? null : undefined, ...forkOrigin,
+			mergedHeads: page === 0 ? [[match, other]] : [[other], [match]],
+			mergedAncestry: {
+				[`${mergedHead} ${LOCAL_HEAD}`]: 0, [`${mergedHead} ${BASE_HEAD}`]: inBase,
+				[`${otherHead} ${LOCAL_HEAD}`]: 0, [`${otherHead} ${BASE_HEAD}`]: 1,
+			},
+		});
+		const discovery = await discoverCurrentPullRequest(pi, context);
+		assert.equal(discovery.kind, expected);
+		if (discovery.kind === "blocked") assert.deepEqual(discovery.issue, { kind: "merged-head", urls: [new URL(url)] });
+	});
+}
+
 test("rehydrates a merged PR from its exact observed enterprise URL after its configured ref is deleted", async () => {
 	const host = "github.example.test";
 	const url = `https://${host}/acme/project/pull/42`;
@@ -1957,7 +2004,8 @@ test("returns null only when no current-branch PR matches", async () => {
 	assert.equal(await loadCurrentPullRequest(pi, context), null);
 	assert.equal(calls.some(({ command, args }) => command === "git" && args[0] === "status"), true);
 	assert.equal(calls.some(({ command, args }) =>
-		command === "gh" && args[0] === "api" && args[1] === "graphql" && !args.some((arg) => arg.includes("associatedPullRequests("))
+		command === "gh" && args[0] === "api" && args[1] === "graphql" &&
+			!args.some((arg) => arg.includes("associatedPullRequests(") || arg.includes("states:MERGED"))
 	), false);
 });
 

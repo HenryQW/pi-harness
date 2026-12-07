@@ -59,6 +59,7 @@ export type DiscoveryIssue =
 	| { kind: "candidate-prs-ambiguous"; urls: URL[] }
 	| { kind: "candidate-oid-mismatch"; remote: string; urls: URL[] }
 	| { kind: "published-without-pr"; remote: string }
+	| { kind: "merged-head"; urls: URL[] }
 	| { kind: "link-configuration"; remote: string };
 
 export type PullRequestDiscovery<T extends PullRequest = PullRequest> =
