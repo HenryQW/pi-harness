@@ -62,6 +62,13 @@ export function discoveryIssueDetails(issue: DiscoveryIssue): { key: string; mes
 				key: `${issue.kind}:${issue.remote}`,
 				message: `Branch is published on ${issue.remote}; configure it before creating a pull request`,
 			};
+		case "merged-head": {
+			const urls = issue.urls.map((url) => url.href).sort();
+			return {
+				key: `${issue.kind}:${urls.join(",")}`,
+				message: `Branch still holds the squashed or rebased commits of merged ${urls.join(", ")}; start a new branch from the base before creating a pull request`,
+			};
+		}
 		case "link-configuration":
 			return {
 				key: `${issue.kind}:${issue.remote}`,

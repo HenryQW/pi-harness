@@ -48,6 +48,9 @@ type CommandCall = {
 
 type HarnessOptions = {
 	branch?: string;
+	// Merged PRs for the creation head ref, and `git merge-base --is-ancestor` exit codes by "ancestor descendant".
+	mergedHeads?: Record<string, unknown>[];
+	mergedAncestry?: Record<string, number>;
 	branchResult?: ReturnType<typeof result>;
 	candidates?: Record<string, unknown>[];
 	searchCandidates?: Record<string, unknown>[];
@@ -422,6 +425,11 @@ function harness(options: HarnessOptions = {}) {
 					const ref = args.find((arg) => arg.startsWith("qualifiedName=refs/heads/"))?.slice("qualifiedName=refs/heads/".length) ?? "";
 					return result(candidateSearchOutput(options.searchCandidates ?? candidates, offset, `${owner}/${name}`, ref));
 				}
+				if (query.includes("states:MERGED")) {
+					const owner = args.find((arg) => arg.startsWith("owner="))?.slice("owner=".length) ?? "";
+					const name = args.find((arg) => arg.startsWith("name="))?.slice("name=".length) ?? "";
+					return result(JSON.stringify({ data: { repository: { nameWithOwner: `${owner}/${name}`, pullRequests: { nodes: options.mergedHeads ?? [] } } } }));
+				}
 				if (query.includes("reviewThreads")) {
 					return result(options.threads ?? reviewThreadOutput(reviewThreadPage([])));
 				}
@@ -447,6 +455,8 @@ function harness(options: HarnessOptions = {}) {
 			if (command === "git" && args[0] === "merge-base" && args[1] === "--is-ancestor") {
 				if (options.ancestryResult) return options.ancestryResult;
 				const [left, right] = args.slice(2);
+				const merged = options.mergedAncestry?.[`${left} ${right}`];
+				if (merged !== undefined) return result("", merged);
 				if (ancestry === "behind" && left === localHead && right === REMOTE_HEAD) return result();
 				if (ancestry === "ahead" && left === REMOTE_HEAD && right === localHead) return result();
 				return result("", 1);
@@ -1826,6 +1836,33 @@ test("does not fall back to local HEAD when the remote push ref is absent", asyn
 	assert.ok(search?.args.includes("qualifiedName=refs/heads/feature/pr"));
 	assert.equal(calls.some(({ command, args }) => command === "git" && args[0] === "status"), true);
 });
+
+// Issue 681: a squash merge with branch auto-delete left a configured branch that routed to create.
+for (const [name, inBase, expected, deleted] of [
+	["squash or rebase merge", 1, "blocked", true],
+	["merge commit", 0, "none", true],
+	["squash merge, ref still listed", 1, "blocked", false],
+] as const) {
+	test(`creation after a merged PR on the configured ref: ${name}`, async () => {
+		const mergedHead = "d".repeat(40);
+		const url = "https://github.com/acme/fork/pull/61";
+		const listed = pullRequest({ url, number: 61, state: "MERGED", headRefOid: mergedHead });
+		const { pi, context, calls } = harness({
+			candidates: deleted ? [] : [listed], remoteHead: deleted ? null : undefined, ...forkOrigin,
+			mergedHeads: [
+				{ url, headRefOid: mergedHead, headRepository: { nameWithOwner: "acme/fork" } },
+				// Another repository's branch of the same name is not this target.
+				{ url: "https://github.com/acme/fork/pull/7", headRefOid: "e".repeat(40), headRepository: { nameWithOwner: "other/fork" } },
+			],
+			mergedAncestry: { [`${mergedHead} ${LOCAL_HEAD}`]: 0, [`${mergedHead} ${BASE_HEAD}`]: inBase },
+		});
+		const discovery = await discoverCurrentPullRequest(pi, context);
+		assert.equal(discovery.kind, expected);
+		if (discovery.kind === "blocked") assert.deepEqual(discovery.issue, { kind: "merged-head", urls: [new URL(url)] });
+		// A listed ref already names its merged pull requests, so no second read is spent.
+		assert.equal(calls.some(({ args }) => args.some((arg) => arg.includes("states:MERGED"))), deleted);
+	});
+}
 
 test("rehydrates a merged PR from its exact observed enterprise URL after its configured ref is deleted", async () => {
 	const host = "github.example.test";

@@ -211,6 +211,7 @@ function harness(options: {
 	let sessionShutdown: EventHandler | undefined;
 	let agentSettled: EventHandler | undefined;
 	let agentBeforeSettle: EventHandler | undefined;
+	let turnStart: EventHandler | undefined;
 	let toolResult: EventHandler | undefined;
 	let command: Command | undefined;
 	const tools: Tool[] = [];
@@ -265,6 +266,7 @@ function harness(options: {
 			if (event === "session_shutdown") sessionShutdown = handler as EventHandler;
 			if (event === "agent_settled") agentSettled = handler as EventHandler;
 			if (event === "agent_before_settle") agentBeforeSettle = handler as EventHandler;
+			if (event === "turn_start") turnStart = handler as EventHandler;
 			if (event === "tool_result") toolResult = handler as EventHandler;
 		},
 		registerCommand(name: string, registered: Command) {
@@ -336,6 +338,9 @@ function harness(options: {
 		},
 		async beforeSettle(ctx: ExtensionContext, outcome = "completed") {
 			return await handler(agentBeforeSettle, "agent_before_settle")({ outcome, entries: [], context: { canContinue: false } } as never, callbackContext(ctx));
+		},
+		async turn(ctx: ExtensionContext): Promise<void> {
+			await handler(turnStart, "turn_start")({} as never, callbackContext(ctx));
 		},
 		async settle(ctx: ExtensionContext, aborted = false): Promise<void> {
 			await handler(agentSettled, "agent_settled")({ aborted } as never, callbackContext(ctx));
@@ -3931,6 +3936,37 @@ test("agent PR entry carries base constraint, rejects overlap, and expires an ab
 		busy = false;
 		await app.settle(ctx);
 		await assert.rejects(app.callTool("pi_pr_create", { runId: routeRunId, action: "prepare" }, ctx), /No PR workflow/);
+	} finally { await app.shutdown(ctx); }
+});
+
+// Issue 681: another extension (a goal) can continue past the boundary, so agent_settled never fires.
+test("a create run that stops without a continuation settles at the boundary and frees the next entry", async () => {
+	const ids = [routeRunId, "22222222-2222-4222-8222-222222222222"];
+	const calls: string[] = [];
+	const app = harness({ load: async () => noPullRequest(1), useDefaultCommandHandler: true,
+		isIdle: () => false, canonicalWorktree: async () => "/repo", newRunId: () => ids.shift()!,
+		createPullRequestCreator: () => ({
+			state: { phase: "unprepared" },
+			async prepare() { calls.push("prepare"); return { kind: "prepared" }; },
+			async inspect() { calls.push("inspect"); return { paths: [], head: "b".repeat(40) }; },
+		}) as never,
+	});
+	const ctx = app.context();
+	try {
+		await app.start(ctx);
+		const entry = async () => ((await app.callTool("pi_git_pr", { allowUpstream: true }, ctx)).details as { nextStep: string }).nextStep;
+		await app.turn(ctx);
+		assert.equal(await entry(), "create");
+		assert.equal((await app.beforeSettle(ctx))?.continue, true);
+		assert.equal(await app.beforeSettle(ctx), undefined, "a boundary without a model turn keeps the handed-off run");
+		await app.turn(ctx);
+		await app.callTool("pi_pr_create", { runId: routeRunId, action: "prepare" }, ctx);
+		await app.callTool("pi_pr_create", { runId: routeRunId, action: "inspect" }, ctx);
+		assert.equal(await app.beforeSettle(ctx), undefined);
+		await app.turn(ctx);
+		await assert.rejects(app.callTool("pi_pr_create", { runId: routeRunId, action: "inspect" }, ctx), /ended at settlement/);
+		assert.equal(await entry(), "create");
+		assert.deepEqual(calls, ["prepare", "inspect"]);
 	} finally { await app.shutdown(ctx); }
 });
 

@@ -42,6 +42,7 @@ const CODEX_BLOCKING_BADGE = /!\[P[01] Badge\]\(/;
 const CODEX_SUMMARY_MARKER = "<!-- codex-pull-request-review-summary -->";
 /** A Code Review row of the summary table: its Status cell, then the short SHA of the reviewed head in the Commit cell. */
 const CODEX_SUMMARY_ROW = /^\|[^|\n]*\*\*Code Review\*\*[^|\n]*\|([^|\n]*)\|\s*`([0-9a-f]{7,64})`\s*\|/gim;
+const MERGED_HEAD_QUERY = "query($owner:String!,$name:String!,$head:String!){repository(owner:$owner,name:$name){nameWithOwner pullRequests(headRefName:$head,states:MERGED,first:20,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{url headRefOid headRepository{nameWithOwner}}}}}";
 const BASE_REF_QUERY = "query($owner:String!,$name:String!,$qualifiedName:String!){repository(owner:$owner,name:$name){nameWithOwner ref(qualifiedName:$qualifiedName){name target{oid}}}}";
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 /** The repository ruleset endpoint reports `current_user_can_bypass` only for these sources. */
@@ -266,7 +267,8 @@ export type BranchUpstreamTarget = {
 
 type SearchSelection =
 	| { kind: "candidate"; candidate: PullRequestCandidate; pullRequest: ListedPullRequest | null }
-	| { kind: "none" }
+	// matching is absent when the remote ref is absent, so the search could not list its pull requests.
+	| { kind: "none"; matching?: PullRequestCandidate[] }
 	| { kind: "ambiguous"; urls: URL[] }
 	| { kind: "oid-mismatch"; urls: URL[] }
 	| { kind: "target-invalid" };
@@ -821,12 +823,12 @@ function selectSearchPullRequest(candidates: PullRequestCandidate[], pushTarget:
 		if (open[0].headOid !== pushTarget.remoteHeadOid) return { kind: "oid-mismatch", urls: [open[0].url] };
 		return { kind: "candidate", candidate: open[0], pullRequest: null };
 	}
-	if (pushTarget.provenance === "inferred" || pushTarget.remoteHeadOid === null) return { kind: "none" };
+	if (pushTarget.provenance === "inferred" || pushTarget.remoteHeadOid === null) return { kind: "none", matching };
 	const historical = matching.filter((candidate) => candidate.headOid === pushTarget.remoteHeadOid);
 	if (historical.length > 1) return { kind: "ambiguous", urls: historical.map(({ url }) => url) };
 	return historical.length === 1
 		? { kind: "candidate", candidate: historical[0], pullRequest: null }
-		: { kind: "none" };
+		: { kind: "none", matching };
 }
 
 function parseLoadedPullRequest(output: string, expectedUrl: URL): ListedPullRequest | null {
@@ -1218,14 +1220,85 @@ export async function preflightPullRequestCreation(
 	return result.preflight;
 }
 
+async function isAncestor(
+	pi: Pick<ExtensionAPI, "exec">,
+	context: PullRequestLoadContext,
+	ancestor: string,
+	descendant: string,
+): Promise<boolean | null> {
+	const result = await invoke(pi, context, "Compare merged head", "git", ["merge-base", "--is-ancestor", ancestor, descendant]);
+	return result.code === 0 ? true : result.code === 1 ? false : null;
+}
+
+// A squash or rebase merge leaves the merged head outside the base. When local HEAD still contains
+// that head, a new pull request from this branch would replay the merged commits.
+async function findReplayedMergedPullRequests(
+	pi: Pick<ExtensionAPI, "exec">,
+	context: PullRequestLoadContext,
+	target: PullRequestTarget,
+	preflight: PullRequestCreationPreflight,
+	searched: PullRequestCandidate[] | undefined,
+): Promise<URL[]> {
+	const action = "Find merged pull requests";
+	const merged = searched?.filter(({ lifecycle }) => lifecycle === "merged").map(({ url, headOid }) => ({ url, head: headOid })) ??
+		await readMergedPullRequests(pi, context, target, preflight);
+	const replayed: URL[] = [];
+	for (const { url, head } of merged) {
+		// Git reports an absent commit as an error; HEAD cannot contain a commit that is absent.
+		if (await isAncestor(pi, context, head, preflight.head) !== true) continue;
+		const inBase = await isAncestor(pi, context, head, preflight.base.oid);
+		if (inBase === null) fail(action, "cannot compare the merged head with the base");
+		if (!inBase) replayed.push(url);
+	}
+	return replayed;
+}
+
+// The search lists pull requests through the remote ref, so a deleted ref needs this separate read.
+async function readMergedPullRequests(
+	pi: Pick<ExtensionAPI, "exec">,
+	context: PullRequestLoadContext,
+	target: PullRequestTarget,
+	preflight: PullRequestCreationPreflight,
+): Promise<{ url: URL; head: string }[]> {
+	const action = "Find merged pull requests";
+	const [owner, name] = preflight.base.repository.split("/");
+	const loaded = await execute(pi, context, action, "gh", [
+		"api", "graphql", "--hostname", preflight.base.host,
+		"-f", `query=${MERGED_HEAD_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `head=${target.ref}`,
+	]);
+	const page = parseJson(loaded.stdout, action);
+	const repository = isRecord(page) && isRecord(page.data) ? page.data.repository : undefined;
+	if (!isRecord(repository) || !isRecord(repository.pullRequests) || !Array.isArray(repository.pullRequests.nodes)) {
+		fail(action, "invalid GitHub CLI output");
+	}
+	if (normalizeRepository(repositoryName(repository.nameWithOwner, action, "repository.nameWithOwner")) !==
+		normalizeRepository(preflight.base.repository)) fail(action, "repository does not match creation base");
+	const merged: { url: URL; head: string }[] = [];
+	for (const node of repository.pullRequests.nodes) {
+		if (!isRecord(node)) fail(action, "invalid GitHub CLI output");
+		// A deleted head repository cannot be this branch's target.
+		if (!isRecord(node.headRepository)) continue;
+		if (normalizeRepository(repositoryName(node.headRepository.nameWithOwner, action, "head repository")) !==
+			normalizeRepository(target.repository)) continue;
+		merged.push({ url: parseHttpUrl(node.url, action, "url"), head: oid(node.headRefOid, action, "head OID") });
+	}
+	return merged;
+}
+
 async function creationDiscovery(
 	pi: Pick<ExtensionAPI, "exec">,
 	context: PullRequestLoadContext,
 	target: PullRequestTarget,
 	identity?: CreationIdentity,
+	// Set for a configured target: its search candidates, or null when the remote ref is absent.
+	searched?: PullRequestCandidate[] | null,
 ): Promise<CurrentPullRequestDiscovery> {
 	const captured = identity ?? await captureCreationIdentity(pi, context, target);
 	const result = await preflightCreation(pi, context, captured);
+	if (searched !== undefined && result.kind === "distinct-ref") {
+		const urls = await findReplayedMergedPullRequests(pi, context, target, result.preflight, searched ?? undefined);
+		if (urls.length) return { kind: "blocked", issue: { kind: "merged-head", urls } };
+	}
 	return {
 		kind: "none",
 		creationTarget: target,
@@ -2122,7 +2195,8 @@ export async function loadCurrentPullRequest(
 		candidate = loaded;
 	} else {
 		if (creationIdentity !== undefined) fail("Read creation target", "target changed");
-		return await creationDiscovery(pi, context, publicTarget(pushTarget));
+		// A configured branch without an open PR often held a PR that has merged since.
+		return await creationDiscovery(pi, context, publicTarget(pushTarget), undefined, search.kind === "none" ? search.matching ?? null : null);
 	}
 
 	return {
