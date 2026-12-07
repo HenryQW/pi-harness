@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { publish } from './publish-workspaces.mjs'
 
 function releaseFixture(t, dependencyFields = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'publish-workspaces-'))
@@ -56,4 +57,13 @@ test('the workspace install gate rejects dependency cycles', t => {
   const output = result.stdout + result.stderr
   assert.equal(result.status, 1, result.error?.message ?? output)
   assert.match(output, /ERR_PNPM_DISALLOW_WORKSPACE_CYCLES/)
+})
+
+test('a version that another run already published is skipped, and other publish failures stop the run', () => {
+  const npm = (status, stderr) => () => ({ status, stdout: '', stderr })
+  assert.equal(publish('.', npm(0, 'npm notice')), true)
+  assert.equal(publish('.', npm(1, 'npm error code E409\nnpm error 409 Conflict - PUT https://registry.npmjs.org/@test%2fcore - Cannot publish over previously staged version "1.0.0".')), false)
+  assert.equal(publish('.', npm(1, 'npm error code E403\nnpm error 403 Forbidden - You cannot publish over the previously published versions: 1.0.0.')), false)
+  assert.throws(() => publish('.', npm(1, 'npm error code E409\nnpm error 409 Conflict - another conflict')), /npm publish \(status 1\)/)
+  assert.throws(() => publish('.', npm(1, 'npm error code EOTP')), /npm publish \(status 1\)/)
 })
