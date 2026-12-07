@@ -1,6 +1,6 @@
 {
   "name": "@henryqw/pi-magpie",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Select Magpie models and show provider quota in Pi.",
   "keywords": ["pi-package", "pi", "magpie", "quota"],
   "type": "module",
