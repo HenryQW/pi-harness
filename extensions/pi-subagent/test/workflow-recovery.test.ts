@@ -114,6 +114,35 @@ test("uncertain writer prevents automatic reads and a second writer on reload", 
  assert.equal(existsSync(join(`${file}.subagent-recovery`, `${taskId}.2.claimed`)), false);
 });
 
+test("a saved worktree-writer workflow is never auto-dispatched after restart", async (t) => {
+ for (const started of [true, false]) {
+  const root = mkdtempSync(join(tmpdir(), "workflow-worktree-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "session.jsonl"), branchFile = join(root, "branch.json");
+  const script = `
+  import {writeFileSync} from 'node:fs';
+  import {createWorkflowRecovery} from ${JSON.stringify(recoveryUrl)};
+  import {parseWorkflow} from ${JSON.stringify(workflowUrl)};
+  const [root,file,branchFile,id,started] = JSON.parse(process.env.RECOVERY_CASE);
+  const branch = [{id:'anchor',type:'custom',customType:'subagent-direct-outbox-anchor'}];
+  const record=(customType,data)=>{branch.push({id:'e'+branch.length,type:'custom',customType,data});writeFileSync(branchFile,JSON.stringify(branch));};
+  const workflow=parseWorkflow({mode:'direct',isolation:'worktree',tasks:[
+   {role:'worker',name:'Writer',task:'change it',access:'write'},
+   {role:'worker',name:'Reader',task:'inspect it',access:'read'},
+  ]});
+  const j=createWorkflowRecovery(console.error).begin({sessionId:'session',sessionFile:file,anchor:'anchor'},root,id,workflow,record,false,{maxTurns:1,maxTokens:53,maxSubagents:2,childMaxMs:30000,childIdleMs:10000,maxCorrections:0});
+  if (started) { j.worktree(0,{path:root+'/.worktrees/subagent-writer',branch:'pi-subagent/subagent-writer',baseCommit:'a'.repeat(40)}); j.start(0,'worker'); }
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, RECOVERY_CASE: JSON.stringify([root, file, branchFile, taskId, started]) } });
+  const branch = JSON.parse(readFileSync(branchFile, "utf8")) as any[];
+  const h = host(root, file, branch); await h.emit("session_start"); await tick();
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(h.sent[0].message.details.entries.map((entry: any) => entry.status), [started ? "rejected" : "skipped", "skipped"], "neither the worktree writer nor its sibling read is dispatched");
+  assert.match(h.sent[0].message.content, /Recovery requires inspection/);
+  if (started) assert.match(h.sent[0].message.content, /Worktree retained: .*\/\.worktrees\/subagent-writer · branch pi-subagent\/subagent-writer/);
+  assert.equal(readdirSync(`${file}.subagent-recovery`).some((name) => name.endsWith(".claimed")), false);
+ }
+});
+
 test("process restart dispatches one read without a dispatch-only message", { timeout: 30000 }, async (t) => {
  const root = mkdtempSync(join(tmpdir(), "workflow-restart-")); t.after(() => rmSync(root, { recursive: true, force: true }));
  execFileSync("git", ["init", "-q", root]);

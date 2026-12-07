@@ -98,7 +98,7 @@ Set `"dryRun": true` to preview Role, model, resources, access, and continuation
 
 Read requests skip checkout admission and return plain text. Parallel `tasks` run concurrently up to `maxSubagents`; chains stay ordered. The extension does not enforce `read`. Results stay in request order.
 
-Direct mode uses a native Pi child in every terminal. Before a write starts, Main saves its session and process lease identity in the admission journal. Writers run alone within their request. Ready readers in a named dependency graph can run together. Release requires the observed child exit and two empty scans of the original lease. A definite final acceptance failure can release admission after termination proof. A writer that ends its turn and reports `blocked` releases admission after the same proof, and later writers in its request do not start. Other rejected writes require explicit cleanup. A write request whose Role has only read tools, and no extensions or MCP servers, is refused before admission. Checkout admission blocks every Main tool except read-only tools, whatever path or project the tool input names, because Main tools run from the session checkout. After a restart, `/subagent` provides journal recovery.
+Direct mode uses a native Pi child in every terminal. Before a write starts, Main saves its session and process lease identity in the admission journal. Checkout writers run alone within their request. Ready readers in a named dependency graph can run together. Release requires the observed child exit and two empty scans of the original lease. A definite final acceptance failure can release admission after termination proof. A writer that ends its turn and reports `blocked` releases admission after the same proof, and later writers in its request do not start. Other rejected writes require explicit cleanup. A write request whose Role has only read tools, and no extensions or MCP servers, is refused before admission. Checkout admission blocks every Main tool except read-only tools, whatever path or project the tool input names, because Main tools run from the session checkout. After a restart, `/subagent` provides journal recovery.
 
 Native workers save a private Pi session and process lease. To continue a native worker, Main must have observed its process exit in this Pi process. The Role, checkout and last saved turn must match. Two lease scans must be empty. An interrupted turn can resume after these checks. Continuation after a Pi restart is unavailable. Use `{"mode":"cancel","id":"<exact workflow ID>"}` to stop locally owned work on the current branch. The `/subagent` menu also provides Close. Cancellation does not prove that detached descendants stopped.
 
@@ -129,6 +129,38 @@ A Close that starts while a worker is active keeps its branch, session, and epoc
 Tasks in a write request must return one JSON completion object, such as `{"outcome":"succeeded","answer":"Scoped commit completed."}`. `outcome` must be `succeeded`, `failed`, or `blocked`, and `answer` must be non-empty. A normal final Pi turn is not sufficient. Failure, blocked work, plain text, or a malformed completion stops later dispatch.
 
 But admission depends on proved termination, not on the reported outcome. Success is the explicit report of the worker. It is not an independent validation of its changes.
+
+### Worktree writers
+
+A direct request can set `"isolation": "worktree"`. The option applies to `single` and `tasks` requests, with or without `dependsOn`. The extension refuses it for `chain`, with `repositories`, and for a request without a `write` task.
+
+```json
+{
+  "mode": "direct",
+  "isolation": "worktree",
+  "tasks": [
+    { "role": "implementer", "name": "Fix parser", "task": "Fix the parser and commit.", "access": "write" },
+    { "role": "implementer", "name": "Fix renderer", "task": "Fix the renderer and commit.", "access": "write" },
+    { "role": "scout", "name": "Inspect docs", "task": "List docs to update.", "access": "read" }
+  ]
+}
+```
+
+Each writer in the request becomes a worktree writer. Before launch, the extension creates `<primary repository>/.worktrees/subagent-<name>-<hex>` on branch `pi-subagent/subagent-<name>-<hex>` from the `HEAD` of Main's checkout. It keeps `.worktrees/` out of Git status. The worker and its acceptance checks run in the worktree. A correction turn uses the same worktree. Readers keep Main's checkout.
+
+A worktree writer holds no checkout admission. Worktree writers, readers, and other worktree writers run together, up to `maxSubagents`. `dependsOn` order still applies. A writer that depends on another writer starts from that writer's branch, so it sees its commits. Such a writer can depend on one writer only. Cherry-pick the prerequisite branch first. Main and other direct writers can use the checkout while a worktree writer runs. `/subagent` can stop one worktree writer.
+
+The task packet tells the worker to commit all intended changes on its branch. It must not push, switch branch, or touch Main's checkout. Ignored files, such as `node_modules`, are absent from a new worktree. The worker installs them when its checks need them.
+
+After the termination proof and the acceptance checks, the writer succeeds only when its branch has at least one new commit and its worktree has no tracked or untracked changes. Ignored files can stay. Otherwise the task fails, and the failure names the worktree path and branch. The change report of a worktree writer compares its worktree, not Main's checkout. A successful result adds these lines and a `worktree` object in the details entry:
+
+```text
+Worktree: <path> · branch <branch> · <n> commit(s) on <base short>
+Integrate: git cherry-pick <baseCommit>..<branch>
+Clean up after integration: git worktree remove <path> && git branch -D <branch>
+```
+
+Main integrates each branch itself. The extension never merges, cherry-picks, removes a worktree, or deletes a branch, after success or failure. The native session record and the recovery journal save the worktree path, branch, and base commit before the worker starts. After a restart, Pi never dispatches a workflow with a worktree writer again. A failure to create the worktree fails only that task.
 
 ### Reload and session changes
 
@@ -195,9 +227,9 @@ Continuation requires the original native session and two empty process lease sc
 
 Records saved before 27.0.0 have no turn identity. The extension cannot continue them. For these records, start a new task.
 
-In a running workflow that has only `read` tasks, `/subagent` shows **Stop this worker** for each running worker. Pi aborts the selected child and waits for it to settle. The result of the worker becomes a failure, `Stopped by user from /subagent`, and keeps any partial output. Other workers continue, but a chain stops its later steps.
+In a running workflow that holds no checkout (only `read` tasks, or worktree writers), `/subagent` shows **Stop this worker** for each running worker. Pi aborts the selected child and waits for it to settle. The result of the worker becomes a failure, `Stopped by user from /subagent`, and keeps any partial output. Other workers continue, but a chain stops its later steps.
 
-If the extension cannot prove termination of the stopped worker, the workflow keeps local ownership. So **Close/cancel-and-release** stays available. Main receives one result when the workflow finishes. A workflow with a `write` task offers only **Close/cancel-and-release ALL owned workers in this workflow**. Both actions check session, branch, and epoch, so a stale dialog cannot act.
+If the extension cannot prove termination of the stopped worker, the workflow keeps local ownership. So **Close/cancel-and-release** stays available. Main receives one result when the workflow finishes. A workflow with a checkout writer offers only **Close/cancel-and-release ALL owned workers in this workflow**. Both actions check session, branch, and epoch, so a stale dialog cannot act.
 
 ### Direct results and records
 

@@ -18,6 +18,9 @@ A `fast`, `balanced`, `frontier`, `ultra`, or `fav` choice resolved through Pi T
 **Direct task**:
 A bounded task in Main's shared checkout with declared `read` or `write` access. Authorized writes take effect immediately, without rollback or checked integration.
 
+**Worktree writer**:
+A direct `write` task in a request with `isolation: "worktree"`. It works and commits in its own Git worktree and branch from Main's `HEAD`, and holds no checkout admission. Main integrates its branch with `git cherry-pick`.
+
 **Direct reference**:
 A display and continuation reference for one recorded direct worker, such as `D7.1`. It does not grant ownership of that worker.
 

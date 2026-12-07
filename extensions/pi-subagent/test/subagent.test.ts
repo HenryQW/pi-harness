@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { readFileSync, readdirSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -541,7 +541,8 @@ async function nativeEnvironment(run: (agentDir: string) => Promise<void>) {
 	try {
 		await environment(async (agentDir) => {
 			await writeWorkerRole(agentDir);
-			await writeFile(process.argv[1]!, `import { appendFileSync, fstatSync, writeFileSync } from "node:fs";
+			await writeFile(process.argv[1]!, `import { appendFileSync, fstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { corrected, dependentAnswer } from ${JSON.stringify(new URL("./fixtures/prerequisite-answers.ts", import.meta.url).href)};
 const args = process.argv.slice(2);
 const file = args[args.indexOf("--session") + 1];
@@ -561,8 +562,19 @@ if (prompt.includes("show-events")) {
  console.log(JSON.stringify({ type: "tool_execution_start", toolCallId: "t1", toolName: "read", args: { path: "file" } }));
 }
 
+if (prompt.includes("span-log")) {
+ // Barrier: each worker waits until three workers have started, so serial dispatch shows as start, end.
+ const spans = ${JSON.stringify(join(agentDir, "spans.log"))};
+ appendFileSync(spans, "start\\n");
+ for (const deadline = Date.now() + 10000; Date.now() < deadline && readFileSync(spans, "utf8").split("start").length - 1 < 3;) await new Promise(resolve => setTimeout(resolve, 20));
+}
 if (prompt.includes("delay-worker")) await new Promise(resolve => setTimeout(resolve, 10000));
 if (prompt.includes("short-delay")) await new Promise(resolve => setTimeout(resolve, 400));
+if (prompt.includes("span-log")) appendFileSync(${JSON.stringify(join(agentDir, "spans.log"))}, "end\\n");
+if (prompt.includes("ignored-file")) { writeFileSync(".gitignore", "deps/\\n"); mkdirSync("deps"); writeFileSync("deps/installed.txt", "ignored"); }
+if (prompt.includes("commit-worktree") || prompt.includes("dirty-worktree")) writeFileSync("feature-" + id + ".txt", "changed");
+if (prompt.includes("commit-worktree")) { execFileSync("git", ["add", "-A"]); execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "feat: worktree change"]); }
+if (prompt.includes("leftover-worktree")) writeFileSync("leftover-" + id + ".txt", "uncommitted");
 appendFileSync(file, JSON.stringify({ type: "message", id, parentId: null, message: { role: "user", content: [{ type: "text", text: prompt }] } }) + "\\n");
 appendFileSync(file, JSON.stringify({ type: "message", id: id + "a", parentId: id, message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" } }) + "\\n");
 const cacheRead = prompt.includes("correct-marker") ? 100 : 0;
@@ -836,6 +848,92 @@ test("standalone native Pi performs an authorized write and releases its journal
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined);
 		assert.equal(requests.length, 2);
 		await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
+	});
+});
+
+async function committedRepository(t: { after: (fn: () => Promise<void>) => void }) {
+	const cwd = await realpath(await mkdtemp(join(tmpdir(), "native-worktree-")));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd, encoding: "utf8" }).trim();
+	git("init", "-q");
+	await writeFile(join(cwd, "base.txt"), "base");
+	git("add", "base.txt");
+	git("commit", "-qm", "base");
+	return { cwd, git, head: git("rev-parse", "HEAD") };
+}
+
+test("worktree writers run in parallel, commit on their own branches, and leave Main's checkout unchanged", { timeout: 30_000 }, async (t) => {
+	await nativeEnvironment(async (agentDir) => {
+		const { cwd, git, head } = await committedRepository(t);
+		const app = harness({ cwd, lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", isolation: "worktree", tasks: [
+			{ role: "worker", name: "One", task: "commit-worktree span-log ignored-file", access: "write" },
+			{ role: "worker", name: "Two", task: "commit-worktree span-log", access: "write" },
+			{ role: "worker", name: "Reader", task: "span-log", access: "read" },
+			{ role: "worker", name: "Dirty", task: "dirty-worktree", access: "write" },
+			{ role: "worker", name: "Leftover", task: "commit-worktree leftover-worktree", access: "write" },
+			{ role: "worker", name: "Next", task: "commit-worktree", access: "write", dependsOn: ["One"] },
+		] };
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "worktrees", toolName: "delegate_task", input: params }, app.ctx), undefined);
+		const result = await app.tool.execute("worktrees", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "worktrees" });
+		const text = result.content[0].text;
+		const entries = result.details.entries;
+		assert.deepEqual(entries.map((entry: any) => entry.status), ["succeeded", "succeeded", "succeeded", "rejected", "rejected", "succeeded"], text);
+		const spans = (await readFile(join(agentDir, "spans.log"), "utf8")).trim().split("\n");
+		assert.deepEqual(spans.slice(0, 3), ["start", "start", "start"], "both worktree writers and the reader overlap");
+		for (const entry of entries.slice(0, 2)) {
+			const { path, branch, baseCommit, commits } = entry.worktree;
+			assert.equal(baseCommit, head);
+			assert.equal(commits, 1);
+			assert.match(branch, /^pi-subagent\/subagent-(one|two)-[0-9a-f]{24}$/);
+			assert.equal(git("rev-list", "--count", `${head}..${branch}`), "1");
+			assert.ok(text.includes(`Integrate: git cherry-pick ${head}..${branch}`), text);
+			assert.ok(text.includes(`Clean up after integration: git worktree remove ${path} && git branch -D ${branch}`), text);
+		}
+		assert.notEqual(entries[0].worktree.path, entries[1].worktree.path);
+		const dirty = entries[3].worktree;
+		assert.ok(text.includes(`made no commit and left uncommitted changes in ${dirty.path} (branch ${dirty.branch})`), text);
+		assert.ok(existsSync(join(dirty.path, ".git")), "a rejected worktree is retained");
+		assert.ok(existsSync(join(entries[0].worktree.path, "deps", "installed.txt")), "an ignored file does not fail a writer");
+		const leftover = entries[4].worktree;
+		assert.ok(text.includes(`Worktree writer left uncommitted changes in ${leftover.path} (branch ${leftover.branch})`), text);
+		const next = entries[5].worktree;
+		assert.equal(next.baseCommit, git("rev-parse", entries[0].worktree.branch), "a dependent writer starts from its prerequisite writer's branch");
+		assert.equal(git("rev-list", "--count", `${head}..${next.branch}`), "2");
+		assert.equal(git("rev-parse", "HEAD"), head);
+		assert.equal(git("status", "--porcelain", "--untracked-files=all"), "", "Main's checkout stays clean");
+		assert.equal(app.sessionEntries.some(({ customType }) => customType === "subagent-direct-admission"), false, "worktree writers hold no checkout admission");
+		const records = app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native").map(({ data }) => data);
+		assert.deepEqual(records.filter((record) => record.worktree).map((record) => record.worktree.branch).sort(), [entries[0], entries[1], entries[3], entries[4], entries[5]].map((entry: any) => entry.worktree.branch).sort());
+		assert.match(await readFile(records.find((record) => record.worktree)!.sessionFile, "utf8"), /Worktree writer: you work in a fresh Git worktree/);
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined);
+		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("a running worktree writer does not refuse a checkout writer request", { timeout: 30_000 }, async (t) => {
+	await nativeEnvironment(async () => {
+		const { cwd, head } = await committedRepository(t);
+		const app = harness({ cwd, lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", isolation: "worktree", role: "worker", name: "Slow", task: "commit-worktree short-delay", access: "write" };
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "worktree", toolName: "delegate_task", input: params }, app.ctx), undefined);
+		const started = await app.tool.execute("worktree", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "worktree" });
+		assert.match(started.content[0].text, /Native direct worktree write started/);
+		await waitFor(() => app.sessionEntries.some(({ customType }) => customType === "subagent-direct-native"));
+		const checkoutWriter = { mode: "direct", role: "worker", name: "Checkout", task: "write here", access: "write" };
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "checkout", toolName: "delegate_task", input: checkoutWriter }, app.ctx), undefined);
+		app.handlers.get("tool_result")!({ toolCallId: "checkout" });
+		assert.equal(app.sentMessages.length, 0, "the worktree writer is still running");
+		await waitFor(() => app.sentMessages.length === 1);
+		const details = app.sentMessages[0]!.message.details;
+		assert.equal(details.entries[0].status, "succeeded", app.sentMessages[0]!.message.content);
+		assert.equal(details.entries[0].worktree.baseCommit, head);
+		for (const session of details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 	});
 });
 

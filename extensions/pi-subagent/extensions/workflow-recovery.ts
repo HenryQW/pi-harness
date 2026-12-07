@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { completionDetails, DIRECT_OUTBOX_ANCHOR, DIRECT_RESULT_TYPE, type DirectCompletion } from "./direct-outbox.ts";
 import { utf8Prefix } from "../dist/ephemeral.js";
-import { isDependencyGraph, parseWorkflow, type ParsedWorkflow } from "./workflow.ts";
+import { hasWriter, isDependencyGraph, parseWorkflow, type ParsedWorkflow } from "./workflow.ts";
 import { formatWorkflowResult, workerOutputForMain, type WorkflowTransportEntry } from "./result-transport.ts";
 
 const LIMIT = 1024 * 1024;
@@ -29,7 +29,10 @@ type Step = {
 	fullAnswer?: AnswerReference;
 	turns: Array<{ phase: "worker" | "correction"; output: string; complete: boolean }>;
 	checks: Array<{ phase: string; state: "started" | "finished"; code?: number; output?: string }>;
+	/** A worktree writer's retained worktree, saved before its worker starts. */
+	worktree?: WorktreeIdentity;
 };
+export type WorktreeIdentity = { path: string; branch: string; baseCommit: string };
 type Journal = { version: 1; taskId: string; scope: Scope; cwd: string; owner: { host: string; pid: number }; workflow: ParsedWorkflow; policy?: ExecutionPolicySnapshot; steps: Step[]; stopped: boolean };
 
 const dir = (file: string) => `${file}.subagent-recovery`;
@@ -61,7 +64,7 @@ function save(path: string, value: Journal, previous: Journal | undefined) {
 }
 
 function input(workflow: ParsedWorkflow) {
-	const common = workflow.repositories ? { repositories: workflow.repositories } : {};
+	const common = { ...(workflow.repositories ? { repositories: workflow.repositories } : {}), ...(workflow.isolation ? { isolation: workflow.isolation } : {}) };
 	return workflow.mode === "single"
 		? { mode: "direct", ...common, ...workflow.delegations[0] }
 		: { mode: "direct", ...common, [workflow.mode === "chain" ? "chain" : "tasks"]: workflow.delegations };
@@ -73,6 +76,8 @@ function validStep(step: Step): boolean {
 	if (step.fullAnswer && (step.fullAnswer.path !== step.answerFile || !/^[a-f0-9]{64}$/.test(step.fullAnswer.sha256) || !Number.isSafeInteger(step.fullAnswer.bytes) || step.fullAnswer.bytes < 0)) return false;
 	if (step.complete !== undefined && typeof step.complete !== "boolean") return false;
 	if (step.answerFile !== undefined && (typeof step.answerFile !== "string" || bytes(step.answerFile) > TEXT_LIMIT)) return false;
+	if (step.worktree !== undefined && (!step.worktree || typeof step.worktree !== "object"
+		|| [step.worktree.path, step.worktree.branch, step.worktree.baseCommit].some((value) => typeof value !== "string" || !value || bytes(value) > TEXT_LIMIT))) return false;
 	if (!Array.isArray(step.turns) || step.turns.length > 2 || !Array.isArray(step.checks) || step.checks.length > 8) return false;
 	if (step.turns.some((turn) => !turn
 		|| !["worker", "correction"].includes(turn.phase)
@@ -116,8 +121,7 @@ function eligible(j: Journal) {
 	return j.workflow.delegations.flatMap((d, i) => {
 		if (d.access !== "read" || j.steps[i]!.state !== "pending" || d.continueFrom) return [];
 		const earlierIncomplete = j.steps.slice(0, i).some((step) => step.state !== "succeeded");
-		if (!graph && j.workflow.mode === "parallel"
-			&& j.workflow.delegations.some((item) => item.access === "write") && earlierIncomplete) return [];
+		if (!graph && j.workflow.mode === "parallel" && hasWriter(j.workflow) && earlierIncomplete) return [];
 		let task = d.task;
 		let references: (AnswerReference | undefined)[] = [];
 		if (j.workflow.mode === "chain" && i > 0) {
@@ -198,6 +202,10 @@ export function createWorkflowRecovery(report: (message: string) => void) {
 			};
 			persist();
 			return {
+				worktree(index: number, worktree: WorktreeIdentity) {
+					j.steps[index]!.worktree = worktree;
+					persist();
+				},
 				start(index: number, phase: string) {
 					if (phase === "worker") j.steps[index]!.state = "started";
 					else j.steps[index]!.checks.push({ phase, state: "started" });
@@ -279,7 +287,7 @@ export function createWorkflowRecovery(report: (message: string) => void) {
 								if (!available.length) break;
 								await Promise.all(available.map(async ({ index, packet }) => {
 									let entry: WorkflowTransportEntry;
-									try { entry = await dispatch(packet, { requireSuccess: isDependencyGraph(j.workflow) || j.workflow.delegations.some((d) => d.access === "write"), answerBytes: share }); }
+									try { entry = await dispatch(packet, { requireSuccess: isDependencyGraph(j.workflow) || hasWriter(j.workflow), answerBytes: share }); }
 									catch (error) { entry = { id: `${id}:${index}`, index, name: j.workflow.delegations[index]!.name, role: j.workflow.delegations[index]!.role, status: "rejected", failure: String(error) }; }
 									recovered.set(index, entry.assistantOutput ? { ...entry, assistantOutput: bounded(entry.assistantOutput, share) } : entry);
 									const step = j.steps[index]!;
@@ -293,13 +301,13 @@ export function createWorkflowRecovery(report: (message: string) => void) {
 								if (scopeChanged || publicationError) break;
 							}
 							if (!current()) scopeChanged = true;
-							const uncertain = Boolean(publicationError) || scopeChanged || j.steps.some((step) => step.state === "started") || j.workflow.delegations.some((d) => d.access === "write");
+							const uncertain = Boolean(publicationError) || scopeChanged || j.steps.some((step) => step.state === "started") || hasWriter(j.workflow);
 							const entries: WorkflowTransportEntry[] = j.workflow.delegations.map((d, index) => {
 								const step = j.steps[index]!;
 								const prior = recovered.get(index);
-								return { ...prior, id: `${id}:${index}`, index, name: d.name, role: d.role,
+								return { ...prior, id: `${id}:${index}`, index, name: d.name, role: d.role, ...(step.worktree ? { worktree: step.worktree } : {}),
 									status: step.state === "succeeded" ? "succeeded" : step.state === "failed" || step.state === "started" ? "rejected" : "skipped",
-									...(prior ? {} : step.state === "succeeded" ? { assistantOutput: bounded(step.output ?? "", share), ...(step.answerFile ? { answerFile: step.answerFile } : {}) } : { failure: step.state === "started" ? "Interrupted worker or check; termination is unproved and it was not replayed." : step.output ?? "No eligible unstarted read; inspect prerequisite and admission evidence." }) };
+									...(prior ? {} : step.state === "succeeded" ? { assistantOutput: bounded(step.output ?? "", share), ...(step.answerFile ? { answerFile: step.answerFile } : {}) } : { failure: `${step.state === "started" ? "Interrupted worker or check; termination is unproved and it was not replayed." : step.output ?? "No eligible unstarted read; inspect prerequisite and admission evidence."}` }) };
 							});
 							const formatted = formatWorkflowResult(j.workflow.mode, entries);
 							const blocked = j.steps.some((step) => step.state === "pending") ? "Some steps remain unstarted: their prerequisites, saved answer completeness, or writer admission do not permit automatic dispatch. Inspect the journal.\n" : "";
