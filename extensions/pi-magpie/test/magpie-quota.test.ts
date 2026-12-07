@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import extension, { details, footer, parseCards, sessionKey } from "../extensions/magpie.ts";
 
@@ -11,7 +14,7 @@ const payload = [
 	] },
 	{ provider: "codex", name: "Codex", kind: "subscription", user: "two", readAt: "2026-01-01T11:00:00Z", error: "secret-token", windows: [{ name: "week", remaining: 0 }] },
 ];
-const servedOne = { id: 1, asked: "group/main", model: "codex/gpt", served: "gpt", tries: [], done: true, status: 200, account: "one" };
+const servedOne = { id: 1, asked: "group/main", model: "codex/gpt", served: "gpt", tries: [], done: true, status: 200, started: 0, duration: 0, account: "one" };
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 const claude = { provider: "claude", name: "Claude", kind: "subscription", user: "one", readAt: "2026-01-01T11:59:00Z", windows: [
 	{ name: "7 days", remaining: 15 }, { name: "Usage credits", used: 100, remaining: 0, amount: 50.05, limit: 50, unit: "SGD" },
@@ -117,7 +120,7 @@ test("shows only the confirmed group member's quota", () => {
 
 test("does not associate an ambiguous account with a quota card", () => {
 	const cards = parseCards(JSON.stringify([payload[0], { ...payload[0], name: "another" }]));
-	const current = { id: 1, asked: "codex/gpt", model: "codex/gpt", served: "", tries: [], done: true, status: 200, account: "one" };
+	const current = { id: 1, asked: "codex/gpt", model: "codex/gpt", served: "", tries: [], done: true, status: 200, started: 0, duration: 0, account: "one" };
 	assert.match(footer(cards, false, now, "group/main", current).model, /account unavailable/);
 	assert.equal(footer(cards, false, now, "group/main", current).quota, "Magpie: quota unavailable");
 	assert.deepEqual(footer([], true, now, "vps/group/gpt-6.2-sol"), { quota: "Magpie: quota unavailable", model: "gpt-6.2-sol group · route unavailable" });
@@ -139,7 +142,7 @@ test("reads the selected remote gateway and identifies its served account", asyn
 	h.events.get("session_start")!({}, h.ctx); await h.command(""); await tick(); await tick();
 	assert.equal(h.models.at(-1), "gpt-6.1-terra → codex/gpt-6.1-terra");
 	await h.command("refresh");
-	assert.ok(requests.some(({ url }) => url.pathname.endsWith("quotas") && !url.search));
+	assert.ok(requests.filter(({ url }) => url.pathname.endsWith("quotas")).every(({ url }) => !url.search));
 	assert.ok(requests.every(({ url, authorization }) => url.origin === "https://gateway.example" && authorization === "Bearer test-key"));
 	h.events.get("session_shutdown")!({}, h.ctx);
 });
@@ -198,6 +201,8 @@ test("correlates fallback and served account across usage pages", async (t) => {
 	assert.match(h.notices.at(-1)!, /auto\/main → codex\/gpt \(served gpt-v2\).*tried other\/model → codex\/gpt.*account two/);
 	assert.doesNotMatch(text, /secret|wrong/);
 	assert.equal(urls.filter((url) => url.pathname.endsWith("requests")).length, 2);
+	// Scheduled reads ask for a current report; the kept report can be empty and never advances.
+	assert.ok(urls.filter((url) => url.pathname.endsWith("quotas")).every((url) => !url.search));
 	assert.equal(urls.find((url) => url.pathname.endsWith("requests"))?.searchParams.get("route"), "123");
 	h.events.get("session_shutdown")!({}, h.ctx);
 });
@@ -377,5 +382,43 @@ test("does not restore a previous route during a new request", async (t) => {
 	t.mock.timers.tick(5 * 60_000); await tick(); await tick();
 	assert.equal(routeReads, before);
 	assert.match(h.models.at(-1)!, /route unavailable/);
+	h.events.get("session_shutdown")!({}, h.ctx);
+});
+
+test("follows a relay gateway to the account that served the request", async (t) => {
+	const home = await mkdtemp(join(tmpdir(), "pi-magpie-"));
+	const previous = process.env.HOME;
+	process.env.HOME = home;
+	t.after(async () => { process.env.HOME = previous; await rm(home, { recursive: true, force: true }); });
+	await mkdir(join(home, ".config", "magpie"), { recursive: true });
+	await writeFile(join(home, ".config", "magpie", "providers.json"), JSON.stringify({ providers: [{ id: "vps", preset: "remote-magpie", key: "relay-key", chat: "http://relay.example:3425/v1" }] }));
+	const time = "2026-01-01T11:59:30Z";
+	let innerServed = "opus-x";
+	const relayAuth: (string | null)[] = [];
+	t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+		const url = new URL(String(input));
+		assert.equal(init?.redirect, url.pathname.endsWith("quotas") ? undefined : "error");
+		if (url.origin === "http://relay.example:3425") {
+			relayAuth.push(new Headers(init?.headers).get("authorization"));
+			if (url.pathname.endsWith("route")) return Response.json({ session: sessionKey("pi-session"), route: { id: 9, time, ms: 900, asked: "claude/opus", model: "claude/opus-x", served: innerServed, tries: [{ model: "claude/opus-x" }], done: true, status: 200 } });
+			return Response.json({ total: 1, rows: [{ route_id: 9, session: sessionKey("pi-session"), provider: "claude", model: "opus-x", status: 200, providerAccount: "one" }] });
+		}
+		if (url.pathname.endsWith("quotas")) return Response.json({ data: [{ ...claude, provider: "vps/claude", from: "VPS" }, { ...claude, provider: "vps/claude", from: "VPS", user: "two" }] });
+		if (url.pathname.endsWith("route")) return Response.json({ session: sessionKey("pi-session"), route: { id: 3, time, ms: 1_000, asked: "vps/claude/opus", model: "vps/claude/opus", served: "opus-x", tries: [{ model: "vps/claude/opus" }], done: true, status: 200 } });
+		return Response.json({ total: 1, rows: [{ route_id: 3, session: sessionKey("pi-session"), provider: "vps", model: "claude/opus", status: 200, providerAccount: null }] });
+	});
+	const h = harness();
+	(h.ctx as any).model = { provider: "magpie", id: "vps/claude/opus", baseUrl: "http://127.0.0.1:3425/v1" };
+	// The relay lookup reads a file, so wait for the footer instead of a fixed number of ticks.
+	const settle = async (done: () => boolean) => { for (let i = 0; i < 500 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 2)); };
+	h.events.get("session_start")!({}, h.ctx); await h.command("");
+	await settle(() => /one/.test(h.statuses.at(-1) ?? ""));
+	assert.match(h.statuses.at(-1)!, /^vps\/claude \/ one · 7 days 15% remaining/);
+	assert.ok(relayAuth.length && relayAuth.every((value) => value === "Bearer relay-key"));
+	innerServed = "another-reply";
+	h.events.get("turn_end")!({}, h.ctx);
+	await settle(() => /account unavailable/.test(h.models.at(-1) ?? ""));
+	assert.match(h.models.at(-1)!, /account unavailable/);
+	assert.equal(h.statuses.at(-1), "Magpie: quota unavailable");
 	h.events.get("session_shutdown")!({}, h.ctx);
 });
