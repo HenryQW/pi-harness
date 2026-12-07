@@ -1,6 +1,6 @@
 # Pi Herdr BTW (retired)
 
-This archive records the former side-question context, now part of [Pi Herdr Tools](../../extensions/pi-herdr-tools/CONTEXT.md). These terms describe the archived package, not a second active implementation.
+This archive records the former side-question context, now part of [Pi Mux Tools](../../extensions/pi-mux-tools/CONTEXT.md). These terms describe the archived package, not a second active implementation.
 
 ## Language
 

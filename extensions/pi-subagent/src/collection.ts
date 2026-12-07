@@ -1,4 +1,4 @@
-import { createHerdrClient } from "@henryqw/pi-herdr";
+import { createHerdrClient } from "@henryqw/pi-mux";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** A collection trigger, not a limit on tabs or workers. */

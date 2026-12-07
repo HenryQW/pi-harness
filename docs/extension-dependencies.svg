@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="extension-dependencies-title extension-dependencies-desc" id="extension-dependencies-root">
   <title id="extension-dependencies-title">Direct dependencies of 21 active Pi extensions</title>
-  <desc id="extension-dependencies-desc">Matrix of 21 active Pi extensions and five internal dependency packages, with 22 direct runtime or peer dependency edges, nine rows with no internal dependencies, and Pi Config Store used by 11 extensions. Pi Herdr Tools uses Pi Herdr for guarded command recovery and Pi Task Models for model routing. The matrix excludes deprecated extensions. See the package manifests for version requirements.</desc>
+  <desc id="extension-dependencies-desc">Matrix of 21 active Pi extensions and five internal dependency packages, with 22 direct runtime or peer dependency edges, nine rows with no internal dependencies, and Pi Config Store used by 11 extensions. Pi Mux Tools uses Pi Mux for Herdr and Rex access and guarded command recovery, and Pi Task Models for model routing. Pi PR and Pi Subagent also use Pi Mux. The matrix excludes deprecated extensions. See the package manifests for version requirements.</desc>
   <defs>
       <style>#extension-dependencies-root { color: #101828; font-family: 'Geist', sans-serif; }
       #extension-dependencies-root .diagram-container { overflow-x: auto; }
@@ -25,91 +25,92 @@
   <rect width="1280" height="720" fill="#f0eee9"/>
   <text class="axis" x="48" y="64">ALL ACTIVE EXTENSIONS ↓</text>
   <text class="axis" x="296" y="64">SUPPORT PACKAGES</text>
-  <text class="axis" x="660" y="64">EXTENSIONS USED AS DEPENDENCIES</text>
+  <text class="axis" x="772" y="64">EXTENSIONS USED AS DEPENDENCIES</text>
   <text class="column" x="352" y="108">Pi Config</text>
   <text class="column" x="352" y="124">Store</text>
   <text class="count" data-package="@henryqw/pi-config-store" data-count="11" x="352" y="140">11 in</text>
-  <text class="column" x="464" y="108">Pi Herdr</text>
-  <text class="count" data-package="@henryqw/pi-herdr" data-count="3" x="464" y="140">3 in</text>
+  <text class="column" x="464" y="108">Pi Mux</text>
+  <text class="count" data-package="@henryqw/pi-mux" data-count="3" x="464" y="140">3 in</text>
   <text class="column" x="576" y="108">Pi Process</text>
   <text class="count" data-package="@henryqw/pi-process" data-count="2" x="576" y="140">2 in</text>
-  <text class="column" x="688" y="108">Pi Task</text>
-  <text class="column" x="688" y="124">Models</text>
-  <text class="count" data-package="@henryqw/pi-task-models" data-count="5" x="688" y="140">5 in</text>
-  <text class="column" x="800" y="108">Pi Ask</text>
-  <text class="column" x="800" y="124">Question</text>
-  <text class="count" data-package="@henryqw/pi-ask-question" data-count="1" x="800" y="140">1 in</text>
-  <line x1="48" y1="152" x2="856" y2="152" stroke="#101828" stroke-opacity=".35"/>
+  <text class="column" x="800" y="108">Pi Task</text>
+  <text class="column" x="800" y="124">Models</text>
+  <text class="count" data-package="@henryqw/pi-task-models" data-count="5" x="800" y="140">5 in</text>
+  <text class="column" x="912" y="108">Pi Ask</text>
+  <text class="column" x="912" y="124">Question</text>
+  <text class="count" data-package="@henryqw/pi-ask-question" data-count="1" x="912" y="140">1 in</text>
+  <line x1="48" y1="152" x2="968" y2="152" stroke="#101828" stroke-opacity=".35"/>
   <line x1="296" y1="152" x2="296" y2="585" stroke="#101828" stroke-opacity=".12"/>
-  <line x1="632" y1="80" x2="632" y2="585" stroke="#101828" stroke-opacity=".18"/>
-  <line x1="856" y1="152" x2="856" y2="585" stroke="#101828" stroke-opacity=".12"/>
+  <line x1="744" y1="80" x2="744" y2="585" stroke="#101828" stroke-opacity=".18"/>
+  <line x1="968" y1="152" x2="968" y2="585" stroke="#101828" stroke-opacity=".12"/>
   <line x1="304" y1="148" x2="400" y2="148" stroke="#1d4ed8" stroke-width="2"/>
   <line x1="408" y1="152" x2="408" y2="585" stroke="#101828" stroke-opacity=".07"/>
   <line x1="520" y1="152" x2="520" y2="585" stroke="#101828" stroke-opacity=".07"/>
-  <line x1="744" y1="152" x2="744" y2="585" stroke="#101828" stroke-opacity=".07"/>
-  <rect x="40" y="164" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <line x1="632" y1="152" x2="632" y2="585" stroke="#101828" stroke-opacity=".07"/>
+  <line x1="856" y1="152" x2="856" y2="585" stroke="#101828" stroke-opacity=".07"/>
+  <rect x="40" y="164" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-add-dir" x="48" y="178">Pi Add Dir</text>
   <rect data-extension="pi-add-dir" data-dependency="@henryqw/pi-config-store" x="346" y="169" width="12" height="12" rx="2" fill="#101828"/>
   <text class="name" data-row="pi-advisor" x="48" y="198">Pi Advisor</text>
-  <rect data-extension="pi-advisor" data-dependency="@henryqw/pi-task-models" x="682" y="189" width="12" height="12" rx="2" fill="#101828"/>
-  <rect x="40" y="204" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <rect data-extension="pi-advisor" data-dependency="@henryqw/pi-task-models" x="794" y="189" width="12" height="12" rx="2" fill="#101828"/>
+  <rect x="40" y="204" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-ask-question" x="48" y="218">Pi Ask Question</text>
   <text class="empty" x="244" y="217">none</text>
   <text class="name" data-row="pi-auto-compact" x="48" y="238">Pi Auto Compact</text>
   <rect data-extension="pi-auto-compact" data-dependency="@henryqw/pi-config-store" x="346" y="229" width="12" height="12" rx="2" fill="#101828"/>
-  <rect data-extension="pi-auto-compact" data-dependency="@henryqw/pi-task-models" x="682" y="229" width="12" height="12" rx="2" fill="#101828"/>
-  <rect x="40" y="244" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <rect data-extension="pi-auto-compact" data-dependency="@henryqw/pi-task-models" x="794" y="229" width="12" height="12" rx="2" fill="#101828"/>
+  <rect x="40" y="244" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-bark" x="48" y="258">Pi Bark</text>
   <rect data-extension="pi-bark" data-dependency="@henryqw/pi-config-store" x="346" y="249" width="12" height="12" rx="2" fill="#101828"/>
   <text class="name" data-row="pi-codegraph" x="48" y="278">Pi CodeGraph</text>
   <text class="empty" x="244" y="277">none</text>
-  <rect x="40" y="284" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <rect x="40" y="284" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-deps" x="48" y="298">Pi Deps</text>
   <text class="empty" x="244" y="297">none</text>
   <text class="name" data-row="pi-footer" x="48" y="318">Pi Footer</text>
   <rect data-extension="pi-footer" data-dependency="@henryqw/pi-config-store" x="346" y="309" width="12" height="12" rx="2" fill="#101828"/>
-  <rect x="40" y="324" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <rect x="40" y="324" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-goal" x="48" y="338">Pi Goal</text>
   <text class="empty" x="244" y="337">none</text>
-  <text class="name" data-row="pi-herdr-tools" x="48" y="358">Pi Herdr Tools</text>
-  <rect data-extension="pi-herdr-tools" data-dependency="@henryqw/pi-config-store" x="346" y="349" width="12" height="12" rx="2" fill="#101828"/>
-  <rect data-extension="pi-herdr-tools" data-dependency="@henryqw/pi-herdr" x="458" y="349" width="12" height="12" rx="2" fill="#101828"/>
-  <rect data-extension="pi-herdr-tools" data-dependency="@henryqw/pi-task-models" x="682" y="349" width="12" height="12" rx="2" fill="#101828"/>
-  <rect x="40" y="364" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <text class="name" data-row="pi-mux-tools" x="48" y="358">Pi Mux Tools</text>
+  <rect data-extension="pi-mux-tools" data-dependency="@henryqw/pi-config-store" x="346" y="349" width="12" height="12" rx="2" fill="#101828"/>
+  <rect data-extension="pi-mux-tools" data-dependency="@henryqw/pi-mux" x="458" y="349" width="12" height="12" rx="2" fill="#101828"/>
+  <rect data-extension="pi-mux-tools" data-dependency="@henryqw/pi-task-models" x="794" y="349" width="12" height="12" rx="2" fill="#101828"/>
+  <rect x="40" y="364" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-memory" x="48" y="378">Pi Memory</text>
   <rect data-extension="pi-memory" data-dependency="@henryqw/pi-config-store" x="346" y="369" width="12" height="12" rx="2" fill="#101828"/>
-  <rect data-extension="pi-memory" data-dependency="@henryqw/pi-task-models" x="682" y="369" width="12" height="12" rx="2" fill="#101828"/>
-  <rect data-extension="pi-memory" data-dependency="@henryqw/pi-ask-question" x="794" y="369" width="12" height="12" rx="2" fill="#101828"/>
+  <rect data-extension="pi-memory" data-dependency="@henryqw/pi-task-models" x="794" y="369" width="12" height="12" rx="2" fill="#101828"/>
+  <rect data-extension="pi-memory" data-dependency="@henryqw/pi-ask-question" x="906" y="369" width="12" height="12" rx="2" fill="#101828"/>
   <text class="name" data-row="pi-notes" x="48" y="398">Pi Notes</text>
   <rect data-extension="pi-notes" data-dependency="@henryqw/pi-config-store" x="346" y="389" width="12" height="12" rx="2" fill="#101828"/>
-  <rect x="40" y="404" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <rect x="40" y="404" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-pr" x="48" y="418">Pi PR</text>
   <rect data-extension="pi-pr" data-dependency="@henryqw/pi-config-store" x="346" y="409" width="12" height="12" rx="2" fill="#101828"/>
-  <rect data-extension="pi-pr" data-dependency="@henryqw/pi-herdr" x="458" y="409" width="12" height="12" rx="2" fill="#101828"/>
+  <rect data-extension="pi-pr" data-dependency="@henryqw/pi-mux" x="458" y="409" width="12" height="12" rx="2" fill="#101828"/>
   <rect data-extension="pi-pr" data-dependency="@henryqw/pi-process" x="570" y="409" width="12" height="12" rx="2" fill="#101828"/>
   <text class="name" data-row="pi-rtk-test" x="48" y="438">Pi RTK Test</text>
   <text class="empty" x="244" y="437">none</text>
-  <rect x="40" y="444" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <rect x="40" y="444" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-session-recall" x="48" y="458">Pi Session Recall</text>
   <rect data-extension="pi-session-recall" data-dependency="@henryqw/pi-config-store" x="346" y="449" width="12" height="12" rx="2" fill="#101828"/>
   <text class="name" data-row="pi-task-models" x="48" y="478">Pi Task Models</text>
   <rect data-extension="pi-task-models" data-dependency="@henryqw/pi-config-store" x="346" y="469" width="12" height="12" rx="2" fill="#101828"/>
-  <rect x="40" y="484" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <rect x="40" y="484" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-undo" x="48" y="498">Pi Undo</text>
   <text class="empty" x="244" y="497">none</text>
   <text class="name" data-row="pi-magpie" x="48" y="518">Pi Magpie</text>
   <text class="empty" x="244" y="517">none</text>
-  <rect x="40" y="524" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <rect x="40" y="524" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-1password" x="48" y="538">Pi 1Password</text>
   <text class="empty" x="244" y="537">none</text>
   <text class="name" data-row="pi-skill-mentions" x="48" y="558">Pi Skill Mentions</text>
   <text class="empty" x="244" y="557">none</text>
-  <rect x="40" y="564" width="816" height="20" fill="#e6e4de" fill-opacity=".6"/>
+  <rect x="40" y="564" width="928" height="20" fill="#e6e4de" fill-opacity=".6"/>
   <text class="name" data-row="pi-subagent" x="48" y="578">Pi Subagent</text>
   <rect data-extension="pi-subagent" data-dependency="@henryqw/pi-config-store" x="346" y="569" width="12" height="12" rx="2" fill="#101828"/>
-  <rect data-extension="pi-subagent" data-dependency="@henryqw/pi-herdr" x="458" y="569" width="12" height="12" rx="2" fill="#101828"/>
+  <rect data-extension="pi-subagent" data-dependency="@henryqw/pi-mux" x="458" y="569" width="12" height="12" rx="2" fill="#101828"/>
   <rect data-extension="pi-subagent" data-dependency="@henryqw/pi-process" x="570" y="569" width="12" height="12" rx="2" fill="#101828"/>
-  <rect data-extension="pi-subagent" data-dependency="@henryqw/pi-task-models" x="682" y="569" width="12" height="12" rx="2" fill="#101828"/>
+  <rect data-extension="pi-subagent" data-dependency="@henryqw/pi-task-models" x="794" y="569" width="12" height="12" rx="2" fill="#101828"/>
   <text class="note" x="48" y="604">21 extensions · 22 direct edges · 5 dependency packages · 9 rows with no internal dependencies</text>
   <text class="note" x="48" y="618">External peers, development, transitive, and optional event links are excluded. Deprecated extensions are excluded.</text>
   <line x1="48" y1="628" x2="1192" y2="628" stroke="#101828" stroke-opacity=".12"/>

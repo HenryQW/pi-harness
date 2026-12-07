@@ -112,7 +112,7 @@ fi
 case "$1" in
   --version) printf 'pi 1.1.0\\n' ;;
   install)
-    ${installFails ? "[ \"$2\" != \"npm:@henryqw/pi-herdr-tools\" ] || exit 1" : ":"}
+    ${installFails ? "[ \"$2\" != \"npm:@henryqw/pi-mux-tools\" ] || exit 1" : ":"}
     ;;
   list)
     for scope in ${packageScopes.join(" ")}; do
@@ -157,7 +157,7 @@ test("installer stays synchronized with every public Pi package", () => {
   assert.deepEqual(packageNamesFromInstaller(source), names);
   assert.equal(renderInstaller(source, names), source);
   assert.ok(!names.includes("@henryqw/pi-config-store"));
-  assert.ok(!names.includes("@henryqw/pi-herdr"));
+  assert.ok(!names.includes("@henryqw/pi-mux"));
   assert.ok(!names.includes("@henryqw/pi-auto-dag"));
   assert.ok(!names.includes("@henryqw/pi-orchestrator"));
   assert.ok(names.includes("@henryqw/pi-subagent"));
@@ -174,23 +174,23 @@ test("all mode accepts Herdr 0.7.4, installs every extension, and skips absent l
       "herdr --version",
       ...names.flatMap((name) => [
         `pi install npm:${name}`,
-        ...(["@henryqw/pi-footer", "@henryqw/pi-herdr-tools"].includes(name) ? ["pi list"] : []),
+        ...(["@henryqw/pi-footer", "@henryqw/pi-mux-tools"].includes(name) ? ["pi list"] : []),
       ]),
     ]);
   }, { herdrLatest: "0.7.4" });
 });
 
-test("pi-herdr-tools alone retains the Herdr 0.7.4 floor", () => {
+test("pi-mux-tools alone retains the Herdr 0.7.4 floor", () => {
   withInstaller(compatiblePi, baseHerdr, ({ commands, runInstaller }) => {
     assert.equal(runInstaller().status, 0);
     assert.deepEqual(commands(), [
       "pi --version",
       "herdr --version",
-      "pi install npm:@henryqw/pi-herdr-tools",
+      "pi install npm:@henryqw/pi-mux-tools",
       "pi list",
     ]);
   }, {
-    extensions: ["@henryqw/pi-herdr-tools"],
+    extensions: ["@henryqw/pi-mux-tools"],
     herdrLatest: "0.7.4",
   });
 });
@@ -211,7 +211,7 @@ test("update flag approves available Pi and Herdr updates", () => {
       "herdr --version",
       ...names.flatMap((name) => [
         `pi install npm:${name}`,
-        ...(["@henryqw/pi-footer", "@henryqw/pi-herdr-tools"].includes(name) ? ["pi list"] : []),
+        ...(["@henryqw/pi-footer", "@henryqw/pi-mux-tools"].includes(name) ? ["pi list"] : []),
       ]),
     ]);
   }, { piLatest: "1.1.0", herdrLatest: "0.9.0" });
@@ -281,10 +281,11 @@ test("an unrecognized existing Herdr version reports the selected floor", () => 
 
 test("folded packages are removed only after their selected replacement installs", () => {
   for (const [replacement, retired] of [
-    ["@henryqw/pi-herdr-tools", "npm:@henryqw/pi-herdr-btw"],
-    ["@henryqw/pi-herdr-tools", "npm:@henryqw/pi-herdr-clone"],
-    ["@henryqw/pi-herdr-tools", "npm:@henryqw/pi-herdr-rename"],
-    ["@henryqw/pi-herdr-tools", "npm:@henryqw/pi-herdr-done"],
+    ["@henryqw/pi-mux-tools", "npm:@henryqw/pi-herdr-tools"],
+    ["@henryqw/pi-mux-tools", "npm:@henryqw/pi-herdr-btw"],
+    ["@henryqw/pi-mux-tools", "npm:@henryqw/pi-herdr-clone"],
+    ["@henryqw/pi-mux-tools", "npm:@henryqw/pi-herdr-rename"],
+    ["@henryqw/pi-mux-tools", "npm:@henryqw/pi-herdr-done"],
     ["@henryqw/pi-footer", "npm:@henryqw/pi-open-in"],
   ]) {
     withInstaller(legacyPi({ packageSource: retired }), baseHerdr, ({ commands, runInstaller }) => {
@@ -316,16 +317,16 @@ test("a later install failure does not leave an earlier replacement's retired so
       "pi list",
       "pi uninstall npm:@henryqw/pi-open-in",
       "pi list",
-      "pi install npm:@henryqw/pi-herdr-tools",
+      "pi install npm:@henryqw/pi-mux-tools",
     ]);
-  }, { extensions: ["@henryqw/pi-footer", "@henryqw/pi-herdr-tools"], herdrLatest: "0.7.4" });
+  }, { extensions: ["@henryqw/pi-footer", "@henryqw/pi-mux-tools"], herdrLatest: "0.7.4" });
 });
 
 test("a failed replacement install leaves its own retired sources untouched", () => {
   withInstaller(legacyPi({ installFails: true, packageSource: "npm:@henryqw/pi-herdr-btw" }), baseHerdr, ({ commands, runInstaller }) => {
     assert.equal(runInstaller().status, 1);
-    assert.deepEqual(commands(), ["pi --version", "herdr --version", "pi install npm:@henryqw/pi-herdr-tools"]);
-  }, { extensions: ["@henryqw/pi-herdr-tools"], herdrLatest: "0.7.4" });
+    assert.deepEqual(commands(), ["pi --version", "herdr --version", "pi install npm:@henryqw/pi-mux-tools"]);
+  }, { extensions: ["@henryqw/pi-mux-tools"], herdrLatest: "0.7.4" });
 });
 
 test("pinned filtered sources are removed from both user and project scopes", () => {
@@ -353,10 +354,10 @@ esac
     assert.deepEqual(commands(), [
       "pi --version",
       "herdr --version",
-      "pi install npm:@henryqw/pi-herdr-tools",
+      "pi install npm:@henryqw/pi-mux-tools",
       "pi list",
     ]);
-  }, { extensions: ["@henryqw/pi-herdr-tools"], herdrLatest: "0.7.4" });
+  }, { extensions: ["@henryqw/pi-mux-tools"], herdrLatest: "0.7.4" });
 });
 
 test("a failed legacy uninstall aborts", () => {

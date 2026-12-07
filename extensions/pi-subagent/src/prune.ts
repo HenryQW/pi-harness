@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
-import { createHerdrClient } from "@henryqw/pi-herdr";
+import { createHerdrClient } from "@henryqw/pi-mux";
 import { runGit, type GitRunner } from "./git-process.ts";
 import { runProcess } from "./process.ts";
 import { inspectWorktreeDirty, OWNED_BRANCH_PATTERN, WORKTREES_DIRNAME } from "./worktree.ts";

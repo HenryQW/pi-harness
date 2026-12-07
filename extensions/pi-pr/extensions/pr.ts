@@ -13,7 +13,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { type ConfigLoad, registerConfigReporting } from "@henryqw/pi-config-store";
-import { createHerdrClient } from "@henryqw/pi-herdr";
+import { createHerdrClient } from "@henryqw/pi-mux";
+import { createRexClient, currentRexBlock, inspectRexBlock, inspectRexSession, renameRexSession, resolveMultiplexer } from "@henryqw/pi-mux";
 import { spawnBounded, type Exec } from "@henryqw/pi-process";
 import { Type, type Static, type TObject, type TSchema, type TUnion } from "typebox";
 import { Check, Errors } from "typebox/value";
@@ -307,6 +308,16 @@ function parseWorkspaceLabel(response: Record<string, unknown>, workspaceId: str
 	return label;
 }
 
+/** The label with one `#<number> • ` prefix and no older PR labels, or undefined when it is already that. */
+function pullRequestLabel(label: string, pullRequestNumber: number): string | undefined {
+	const name = label
+		.replace(/^(?:#[1-9][0-9]* • )+/, "")
+		.replace(/(?: · PR #[1-9][0-9]*)+$/, "");
+	if (!name.trim()) throw new Error("workspace label has no name after removing PR labels");
+	const normalized = `#${pullRequestNumber} • ${name}`;
+	return normalized === label ? undefined : normalized;
+}
+
 function latestObservation(ctx: ExtensionContext): PullRequestObservation | undefined {
 	for (const entry of [...ctx.sessionManager.getBranch()].reverse()) {
 		if (entry.type !== "custom" || entry.customType !== OBSERVATION_ENTRY) continue;
@@ -322,6 +333,7 @@ export default function pullRequestExtension(
 	const policyStore = createPrPolicyStore();
 	const policyReporter = registerConfigReporting(pi, [policyStore]);
 	const herdr = createHerdrClient(pi.exec.bind(pi));
+	const rex = createRexClient(pi.exec.bind(pi));
 	const renameHerdrWorkspace = async (
 		cwd: string,
 		signal: AbortSignal,
@@ -335,13 +347,8 @@ export default function pullRequestExtension(
 			timeout: HERDR_TIMEOUT_MS,
 		});
 		signal.throwIfAborted();
-		const label = parseWorkspaceLabel(current, workspaceId);
-		const workspaceName = label
-			.replace(/^(?:#[1-9][0-9]* • )+/, "")
-			.replace(/(?: · PR #[1-9][0-9]*)+$/, "");
-		if (!workspaceName.trim()) throw new Error("workspace label has no name after removing PR labels");
-		const normalized = `#${pullRequestNumber} • ${workspaceName}`;
-		if (normalized === label) return;
+		const normalized = pullRequestLabel(parseWorkspaceLabel(current, workspaceId), pullRequestNumber);
+		if (normalized === undefined) return;
 
 		signal.throwIfAborted();
 		await herdr.run(["workspace", "rename", workspaceId, normalized], {
@@ -349,6 +356,25 @@ export default function pullRequestExtension(
 			signal,
 			timeout: HERDR_TIMEOUT_MS,
 		});
+		signal.throwIfAborted();
+	};
+	/** Rex mode: the session holding this pane takes the place of the Herdr workspace. */
+	const renameRexSessionForPullRequest = async (
+		cwd: string,
+		signal: AbortSignal,
+		block: string,
+		pullRequestNumber: number,
+	): Promise<void> => {
+		const options = { cwd, signal, timeout: HERDR_TIMEOUT_MS };
+		signal.throwIfAborted();
+		const { sessionId } = await inspectRexBlock(rex, block, options);
+		signal.throwIfAborted();
+		const session = await inspectRexSession(rex, sessionId, options);
+		if (!session.label.trim()) throw new Error("session inspect returned an empty label");
+		const normalized = pullRequestLabel(session.label, pullRequestNumber);
+		if (normalized === undefined) return;
+		signal.throwIfAborted();
+		await renameRexSession(rex, sessionId, normalized, options);
 		signal.throwIfAborted();
 	};
 
@@ -998,9 +1024,9 @@ export default function pullRequestExtension(
 		);
 	};
 
-	const reportHerdrRenameFailure = (ctx: ExtensionContext, error: unknown): void => {
+	const reportRenameFailure = (ctx: ExtensionContext, kind: string, error: unknown): void => {
 		const message = error instanceof Error ? error.message : String(error);
-		ctx.ui.notify(`Herdr workspace rename failed: ${message.slice(0, 500)}`, "warning");
+		ctx.ui.notify(`${kind} rename failed: ${message.slice(0, 500)}`, "warning");
 	};
 
 	const refresh = async (): Promise<void> => {
@@ -1046,13 +1072,20 @@ export default function pullRequestExtension(
 			const pullRequest = discovery.kind === "current" ? discovery.pullRequest : undefined;
 			if (pendingWorkspaceRename && pullRequest?.target.provenance === "configured") {
 				pendingWorkspaceRename = false;
+				const mode = resolveMultiplexer(process.env).mode;
 				const workspaceId = process.env.HERDR_WORKSPACE_ID?.trim();
-				if (process.env.HERDR_ENV === "1" && workspaceId) {
+				const rexBlock = currentRexBlock(process.env);
+				const rename = mode === "herdr" && process.env.HERDR_ENV === "1" && workspaceId
+					? { kind: "Herdr workspace", run: () => renameHerdrWorkspace(ctx.cwd, controller.signal, workspaceId, pullRequest.number) }
+					: mode === "rex" && rexBlock
+						? { kind: "Rex session", run: () => renameRexSessionForPullRequest(ctx.cwd, controller.signal, rexBlock, pullRequest.number) }
+						: undefined;
+				if (rename) {
 					try {
-						await renameHerdrWorkspace(ctx.cwd, controller.signal, workspaceId, pullRequest.number);
+						await rename.run();
 					} catch (error) {
 						if (!controller.signal.aborted && sessionGeneration === generation) {
-							reportHerdrRenameFailure(ctx, error);
+							reportRenameFailure(ctx, rename.kind, error);
 						}
 					}
 				}

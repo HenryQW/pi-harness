@@ -17,10 +17,10 @@ CI repair requires `gh api --help` to list `--allow-escape-sequences`. Upgrade `
 | Package | Relationship | Purpose |
 | --- | --- | --- |
 | [`@henryqw/pi-footer`](https://pi.henry.wang/extensions/pi-footer) | Improves | Shows the PR footer status in the shared footer. |
-| [`@henryqw/pi-herdr`](https://pi.henry.wang/packages/pi-herdr) | Required | Provides the Herdr CLI client for workspace renaming. |
+| [`@henryqw/pi-mux`](https://pi.henry.wang/packages/pi-mux) | Required | Provides the Herdr and Rex CLI clients and the Herdr or Rex mode for workspace or session renaming. |
 | [`@henryqw/pi-process`](https://pi.henry.wang/packages/pi-process) | Required | Runs child processes with limits. |
 
-Workspace renaming is optional and requires Herdr 0.9.3 or later. Other functions work outside Herdr.
+Workspace renaming is optional and requires Herdr 0.9.3 or later, or Rex. Other functions work outside both.
 
 ## Use
 
@@ -216,7 +216,7 @@ Unresolved P0/P1 threads start a sweep. If they remain after that invocation's s
 
 When Codex review is the only blocker, the footer shows `Codex review pending`. Background display uses the last `/pr` configuration; it omits Codex status before the first `/pr`.
 
-### Footer, widget, and Herdr
+### Footer, widget, Herdr, and Rex
 
 The footer shows linked `PR #number` with statuses such as `N unresolved`, `CI failed`, `merge conflict`, `local behind`, or `merge-ready`. Blocked discovery or unavailable status shows unlinked `PR`. Status text works without color.
 
@@ -230,7 +230,14 @@ The UI stays silent outside Git until you select a worktree, or without a suppor
 
 Background Git network commands cannot prompt in the terminal. If Secure Shell (SSH) host key verification fails, Pi reports an error. Verify the host key with your Git provider, then connect to that host in a terminal to update `known_hosts`. Pi does not add the key itself. Git uses your SSH configuration.
 
-After creation, `HERDR_ENV=1` with non-empty `HERDR_WORKSPACE_ID` enables the workspace prefix `#<number> • `. The branch name stays unchanged. Failure shows `Herdr workspace rename failed: <error>`; the PR and UI remain usable.
+After creation, Pi adds the prefix `#<number> • ` to the label of the place that holds it. The branch name stays unchanged. The mode comes from [`@henryqw/pi-mux`](https://pi.henry.wang/packages/pi-mux): the innermost multiplexer, or the `multiplexer` setting.
+
+| Mode | Requires | Renames | Failure message |
+| --- | --- | --- | --- |
+| Herdr | `HERDR_ENV=1` and non-empty `HERDR_WORKSPACE_ID` | The Herdr workspace | `Herdr workspace rename failed: <error>` |
+| Rex | `REX_BLOCK` | The Rex session that holds the pane | `Rex session rename failed: <error>` |
+
+After a failure, the PR and UI remain usable.
 
 ### CI evidence
 

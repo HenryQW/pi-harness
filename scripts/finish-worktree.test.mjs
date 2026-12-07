@@ -5,8 +5,8 @@ import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { withPathLock } from "../packages/pi-herdr/src/path-lock.ts";
-import { atomicState, releaseJob, writePrivate } from "../extensions/pi-herdr-tools/internal/command-state.ts";
+import { withPathLock } from "../packages/pi-mux/src/path-lock.ts";
+import { atomicState, releaseJob, writePrivate } from "../extensions/pi-mux-tools/internal/command-state.ts";
 
 const script = new URL("../.agents/skills/automated-pi-extension-dev/scripts/finish-worktree.sh", import.meta.url).pathname;
 async function fixture(t, fault = "") {
@@ -58,8 +58,8 @@ else if (command === "herdr") {
     else console.log(fault === "head" && args[1] === checkout ? "changed" : "merged-head");
   } else if (args[2] === "status") { if (fault === "dirty") console.log(" M preserve.txt"); }
   else if (args[2] === "worktree" && fault === "concurrent-launch") {
-    const { CommandManager } = await import(${JSON.stringify(new URL("../extensions/pi-herdr-tools/internal/commands.ts", import.meta.url).href)});
-    const { checkoutAdmission } = await import(${JSON.stringify(new URL("../packages/pi-herdr/src/admission.ts", import.meta.url).href)});
+    const { CommandManager } = await import(${JSON.stringify(new URL("../extensions/pi-mux-tools/internal/commands.ts", import.meta.url).href)});
+    const { checkoutAdmission } = await import(${JSON.stringify(new URL("../packages/pi-mux/src/admission.ts", import.meta.url).href)});
     const admission = checkoutAdmission({ on() {}, exec() { throw new Error("Must not resolve checkout"); } });
     const manager = new CommandManager(store, admission, async () => { throw new Error("Must not dispatch"); });
     try {

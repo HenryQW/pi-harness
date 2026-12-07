@@ -11,11 +11,15 @@ import { StaleCiCollect } from "../extensions/pr-ci.ts";
 import { StaleSweepStart } from "../extensions/pr-comment-sweep.ts";
 import { exactDirectAnswer } from "./exact-direct-answer.ts";
 
-const herdrEnv = process.env.HERDR_ENV;
-before(() => { delete process.env.HERDR_ENV; });
+// Run outside any multiplexer, even when the test itself runs in a Herdr or Rex pane.
+const muxKeys = ["HERDR_ENV", "HERDR_PANE_ID", "REX_BLOCK"] as const;
+const muxEnv = muxKeys.map((key) => [key, process.env[key]] as const);
+before(() => { for (const key of muxKeys) delete process.env[key]; });
 after(() => {
-	if (herdrEnv === undefined) delete process.env.HERDR_ENV;
-	else process.env.HERDR_ENV = herdrEnv;
+	for (const [key, value] of muxEnv) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
 });
 
 // Exercise native prompt expansion, boundary dispatch/projection, and editor queue restoration;

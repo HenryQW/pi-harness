@@ -1,6 +1,6 @@
 # Pi Herdr Clone (retired)
 
-This archive records conversation cloning and the worktree completion previously absorbed from [Pi Herdr Done](../pi-herdr-done/CONTEXT.md). The active replacement is [Pi Herdr Tools](../../extensions/pi-herdr-tools/CONTEXT.md).
+This archive records conversation cloning and the worktree completion previously absorbed from [Pi Herdr Done](../pi-herdr-done/CONTEXT.md). The active replacement is [Pi Mux Tools](../../extensions/pi-mux-tools/CONTEXT.md).
 
 ## Language
 

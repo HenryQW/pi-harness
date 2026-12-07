@@ -21,7 +21,7 @@ Configure `balanced` in `/task-models`.
 | Package | Relationship | Purpose |
 | --- | --- | --- |
 | [`@henryqw/pi-ask-question`](https://pi.henry.wang/extensions/pi-ask-question) | Required | Provides validated conflict prompts. |
-| [`@henryqw/pi-herdr-tools`](https://pi.henry.wang/extensions/pi-herdr-tools) | Improves | Marks side-thread children to exclude parent-only memory injection and dream advice. |
+| [`@henryqw/pi-mux-tools`](https://pi.henry.wang/extensions/pi-mux-tools) | Improves | Marks side-thread children to exclude parent-only memory injection and dream advice. |
 | [`@henryqw/pi-task-models`](https://pi.henry.wang/extensions/pi-task-models) | Required | Provides routes for candidate review, `/remember` preparation, and `/dream` promotion. |
 
 ## Use

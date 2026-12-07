@@ -133,34 +133,6 @@ importers:
         specifier: 1.8.0
         version: 1.8.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
 
-  extensions/pi-herdr-tools:
-    dependencies:
-      '@henryqw/pi-config-store':
-        specifier: ^4.1.3
-        version: link:../../packages/pi-config-store
-      '@henryqw/pi-herdr':
-        specifier: ^0.7.0
-        version: link:../../packages/pi-herdr
-      '@henryqw/pi-task-models':
-        specifier: ^11.0.1
-        version: link:../pi-task-models
-      typebox:
-        specifier: ^1.3.15
-        version: 1.3.27
-    devDependencies:
-      '@earendil-works/pi-agent-core':
-        specifier: 1.8.0
-        version: 1.8.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.1)(zod@4.6.7)
-      '@earendil-works/pi-coding-agent':
-        specifier: 1.8.0
-        version: 1.8.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
-      '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
-      '@henryqw/pi-ask-question':
-        specifier: ^3.4.0
-        version: link:../pi-ask-question
-
   extensions/pi-magpie:
     devDependencies:
       '@earendil-works/pi-coding-agent':
@@ -201,6 +173,34 @@ importers:
         specifier: ^4.1.4
         version: 4.1.4
 
+  extensions/pi-mux-tools:
+    dependencies:
+      '@henryqw/pi-config-store':
+        specifier: ^4.1.3
+        version: link:../../packages/pi-config-store
+      '@henryqw/pi-mux':
+        specifier: ^0.1.0
+        version: link:../../packages/pi-mux
+      '@henryqw/pi-task-models':
+        specifier: ^11.0.1
+        version: link:../pi-task-models
+      typebox:
+        specifier: ^1.3.15
+        version: 1.3.27
+    devDependencies:
+      '@earendil-works/pi-agent-core':
+        specifier: 1.8.0
+        version: 1.8.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-coding-agent':
+        specifier: 1.8.0
+        version: 1.8.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-tui':
+        specifier: 1.8.0
+        version: 1.8.0
+      '@henryqw/pi-ask-question':
+        specifier: ^3.4.0
+        version: link:../pi-ask-question
+
   extensions/pi-notes:
     dependencies:
       '@henryqw/pi-config-store':
@@ -219,9 +219,9 @@ importers:
       '@henryqw/pi-config-store':
         specifier: ^4.1.3
         version: link:../../packages/pi-config-store
-      '@henryqw/pi-herdr':
-        specifier: ^0.7.0
-        version: link:../../packages/pi-herdr
+      '@henryqw/pi-mux':
+        specifier: ^0.1.0
+        version: link:../../packages/pi-mux
       '@henryqw/pi-process':
         specifier: ^0.3.0
         version: link:../../packages/pi-process
@@ -281,9 +281,9 @@ importers:
       '@henryqw/pi-config-store':
         specifier: ^4.1.3
         version: link:../../packages/pi-config-store
-      '@henryqw/pi-herdr':
-        specifier: ^0.7.0
-        version: link:../../packages/pi-herdr
+      '@henryqw/pi-mux':
+        specifier: ^0.1.0
+        version: link:../../packages/pi-mux
       '@henryqw/pi-process':
         specifier: ^0.3.0
         version: link:../../packages/pi-process
@@ -351,7 +351,11 @@ importers:
         specifier: ^4.1.4
         version: 4.1.4
 
-  packages/pi-herdr: {}
+  packages/pi-mux:
+    dependencies:
+      '@henryqw/pi-config-store':
+        specifier: ^4.3.0
+        version: link:../pi-config-store
 
   packages/pi-process: {}
 
