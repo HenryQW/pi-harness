@@ -3,7 +3,7 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/HenryQW/pi-harness/blob/main/LICENSE)
 [![npm profile](https://img.shields.io/badge/npm-%40henryqw-CB3837.svg?logo=npm)](https://www.npmjs.com/~henryqw)
 
-Pi extensions for pull requests, subagents, memory, Herdr panes, and other agent workflows. These extensions use strong workflow preferences, so read each package guide before you install it. The guides are at [pi.henry.wang](https://pi.henry.wang).
+Pi extensions for pull requests, subagents, memory, Herdr or Rex panes, and other agent workflows. These extensions use strong workflow preferences, so read each package guide before you install it. The guides are at [pi.henry.wang](https://pi.henry.wang).
 
 ## Install
 
@@ -20,7 +20,7 @@ curl -fsSL https://pi.henry.wang/install.sh | sh -s -- --rex
 The installer does these steps:
 
 1. Installs Pi and the selected multiplexer if they are missing, and stops if a version is below the minimum.
-2. Shows the installed Pi and Herdr versions and asks before it updates either tool.
+2. Shows the installed Pi and multiplexer versions and asks before it updates Pi or Herdr. It does not update Rex.
 3. Asks which extensions to install: all (the default), a selection, or none.
 4. Installs the selected extensions from npm.
 

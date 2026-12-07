@@ -26,7 +26,7 @@ The main push content displayed in a push notification.
 A push that reports that Pi needs input, finished, or failed. It includes the session name, but no prompt, agent output, or error text.
 
 **Session name**:
-The current Pi conversation display name used in status notifications, independent of Herdr state.
+The current Pi conversation display name used in status notifications, independent of Herdr or Rex state.
 
 **Notification default**:
 The automatic-notification setting inherited by working directories without a CWD override.

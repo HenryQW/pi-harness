@@ -33,7 +33,7 @@ Users browse static documentation at `pi.henry.wang` and install extensions from
 ## Brand Commitments
 
 - Product name: Henry Pi Harness.
-- Preserve the Pi, Herdr, and Henry identity where it has product meaning.
+- Preserve the Pi, Herdr, Rex, and Henry identity where it has product meaning.
 - Use concise, engineering-oriented language.
 - Do not invent performance claims, product capabilities, or customer proof.
 

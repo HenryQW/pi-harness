@@ -6,8 +6,8 @@ Use this map to locate the owner before you change a rule or add a dependency. T
 flowchart LR
     User[User, Pi session, or tool caller] --> Host[Pi host contracts]
     Host --> Features[Feature owners]
-    Features --> Shared[Shared configuration, Herdr, and process packages]
-    Features --> External[Git, GitHub, Herdr, or service owners]
+    Features --> Shared[Shared configuration, multiplexer, and process packages]
+    Features --> External[Git, GitHub, Herdr, Rex, or service owners]
     Shared --> External
     Manifests[Workspace manifests] --> Tooling[Test selection and release order]
     Manifests --> Site[Documentation site and installer list]
@@ -22,7 +22,7 @@ flowchart LR
 | Conversation and branch records | The Pi session tree owns conversation history. `pi-goal`, `pi-advisor`, `pi-add-dir`, `pi-footer`, `pi-mux-tools`, and `pi-pr` interpret their own entry types. | Use the Pi session interface and the relevant entry owner. `pi-undo` changes the active branch. `pi-auto-compact` reduces active model context. |
 | External directories, questions, and dialogs | `pi-add-dir` owns directory scope. Pi owns the dialog lifecycle. `pi-ask-question` owns the question and answer contract. | Use the documented tools and native dialog events. `pi-mux-tools` projects dialog state to Herdr. |
 | GitHub pull requests and workflow progress | GitHub owns pull request state and merge policy. Git owns checkout and ref state. `pi-pr` owns workflow authority, observations, and recovery records. | Use the guarded tools and scope documented by [Pi PR](../../extensions/pi-pr/README.md). Refresh external state at the mutation boundary. |
-| Herdr panes, checkout admission, and background commands | Herdr owns pane state. `pi-mux` supplies Herdr and Rex transport and checkout locking. `pi-mux-tools` owns command claims, outputs, and completion delivery. | Use the [Pi Mux package](../../packages/pi-mux/README.md) and [workflow contracts](../../extensions/pi-mux-tools/README.md). A process identifier alone cannot prove command ownership. |
+| Herdr panes, Rex blocks, checkout admission, and background commands | Herdr owns pane state. Rex owns session, window, and block state. `pi-mux` chooses Herdr mode or Rex mode and supplies Herdr and Rex transport and checkout locking. `pi-mux-tools` owns command claims, outputs, and completion delivery. | Use the [Pi Mux package](../../packages/pi-mux/README.md) and [workflow contracts](../../extensions/pi-mux-tools/README.md). A process identifier alone cannot prove command ownership. |
 | Durable facts, searchable evidence, and worktree reminders | `pi-memory` owns facts and review state. `pi-session-recall` owns the rebuildable session index. `pi-notes` owns reminders for one worktree instance. | Use the applicable tool. Read [the knowledge tier decision](../adr/005-knowledge-tier-model.md) for where to record project knowledge. |
 | Checkout readiness | `pi-deps` owns opt-in dependency preparation. `pi-codegraph` owns each checkout's index setup and refresh. | Read the relevant status independently. See [Pi Deps](../../extensions/pi-deps/README.md) and [Pi CodeGraph](../../extensions/pi-codegraph/README.md). |
 | Quota, delivery, and status | Magpie supplies quota readings to `pi-magpie`. `pi-bark` owns push rules. `pi-footer` owns the terminal projection. | Use each provider's own contract. Read owner events for terminal status projections. |
