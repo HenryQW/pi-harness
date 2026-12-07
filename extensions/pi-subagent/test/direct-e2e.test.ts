@@ -164,7 +164,7 @@ function verify(observed: Observation, expectedMode: string, names: string[]): R
 	assert.deepEqual(observed.message.details.entries.map((entry: RecordValue) => entry.name), names);
 	assert.deepEqual(observed.message.details.entries.map((entry: RecordValue) => entry.status), names.map(() => "succeeded"));
 	assert.equal(observed.message.details.sessions.length, names.length);
-	assert.match(observed.message.content, /Native session evidence:/);
+	assert.match(observed.message.content, /Worker refs for continueFrom: D\d+\.1 /);
 	return observed.message.details.sessions;
 }
 

@@ -32,7 +32,7 @@ export type DirectAccess = (typeof DIRECT_ACCESS)[number];
 const ACCESS_GUIDANCE = `Declare "write" when the task may change files, Git state, or external resources, otherwise "read". "read" is not enforced (no sandbox): it skips checkout admission and runs concurrently.`;
 const AccessSchema = Type.Enum(DIRECT_ACCESS, { type: "string", description: "Use write for any potential mutation. Read is unsandboxed." });
 export const DIRECT_ISOLATION = ["worktree"] as const;
-const IsolationSchema = Type.Enum(DIRECT_ISOLATION, { type: "string", description: "Run every write task in its own Git worktree and branch. Writers then run in parallel without checkout admission; Main integrates each branch with git cherry-pick. Not for chain or repositories." });
+const IsolationSchema = Type.Enum(DIRECT_ISOLATION, { type: "string", description: "Run every write task in its own Git worktree and branch. Writers then run in parallel without checkout admission; Pi cherry-picks each succeeded branch into Main's checkout. Not for chain or repositories." });
 const DryRunSchema = Type.Boolean({ description: "Validate and preview without launching." });
 const ContinueFromSchema = Type.String({ pattern: "^D[1-9][0-9]*\\.[1-9][0-9]*$", description: "Resume the same Role and saved session, such as D7.1." });
 

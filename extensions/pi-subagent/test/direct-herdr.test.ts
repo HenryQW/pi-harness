@@ -50,9 +50,18 @@ test("write-access final turns require an explicit successful completion", () =>
 	for (const outcome of ["failed", "blocked"]) {
 		assert.throws(() => exactDirectAnswer(session(JSON.stringify({ outcome, answer: "Partial changes remain." })), prompt, true), /Direct task reported .*Partial changes remain/);
 	}
-	for (const text of ["Commit failed; partial changes remain.", "null", JSON.stringify({ answer: "Turn finished." }), JSON.stringify({ outcome: "succeeded", answer: "" })]) {
+	for (const text of ["Commit failed; partial changes remain.", "null", JSON.stringify({ answer: "Turn finished." }), JSON.stringify({ outcome: "succeeded", answer: "" }), `Done.\n${JSON.stringify({ answer: "Turn finished." })}`]) {
 		assert.throws(() => exactDirectAnswer(session(text), prompt, true), /Pi write-access/);
 	}
+});
+
+test("a write completion after prose or inside a code fence is accepted", () => {
+	const session = (text: string) => lines([{ type: "message", id: "final", parentId: "user", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] } }]);
+	const completion = JSON.stringify({ outcome: "succeeded", answer: "Committed abc." }, null, 2);
+	for (const text of [`Summary first.\n${completion}`, "```json\n" + completion + "\n```", "All done.\n\n```json\n" + completion + "\n```\n"]) {
+		assert.equal(exactDirectAnswer(session(text), prompt, true), "Committed abc.", text);
+	}
+	assert.throws(() => exactDirectAnswer(session(`Tests failed.\n${JSON.stringify({ outcome: "failed", answer: "Tests failed." })}`), prompt, true), /Direct task reported failed/);
 });
 
 test("exact terminal turn evidence includes failed and aborted assistant turns but not interim output", () => {
