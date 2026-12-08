@@ -26,6 +26,8 @@ import { runNativeDirect, type NativeSession } from "./direct-native.ts";
 import { completionDetails, createDirectOutbox, DIRECT_RESULT_TYPE, type DirectCompletion } from "./direct-outbox.ts";
 import { runAcceptanceCheck, type VerificationProof } from "./direct-verification.ts";
 import { createWorkflowRecovery } from "./workflow-recovery.ts";
+import { checkedOutRef, commitLeftovers, integrateWorktrees } from "./worktree-integration.ts";
+import { checkoutAdmission, checkoutKey } from "@henryqw/pi-mux";
 const WIDGET_KEY = "subagent-status";
 const WIDGET_INTERVAL_MS = 1_000;
 const MAX_WIDGET_ITEMS = 8;
@@ -151,7 +153,7 @@ type DirectAllocationRecord = DirectAllocation & { taskId: string; entryId: stri
 // `worktree` names the retained worktree of a worktree writer, which holds no checkout admission.
 type NativeRecord = NativeSession & { taskId: string; entryId: string; ref: string; access: "read" | "write"; display?: DirectDisplay; worktree?: { path: string; branch: string; baseCommit: string } };
 /** Appended to a worktree writer's task packet. */
-const WORKTREE_WRITER_PACKET = "Worktree writer: you work in a fresh Git worktree on its own branch, created from the HEAD of Main's checkout. Ignored files such as dependencies (node_modules) are absent; install them in this worktree if your checks need them. Commit all intended changes on the current branch before you finish; uncommitted changes fail the task. Do not push, switch branch, or touch Main's checkout.";
+const WORKTREE_WRITER_PACKET = "Worktree writer: you work in a fresh Git worktree on its own branch, created from the HEAD of Main's checkout. Ignored files such as dependencies (node_modules) are absent; install them in this worktree if your checks need them. Commit your changes on the current branch with Conventional Commit messages. Pi commits anything left uncommitted, then cherry-picks the branch into Main's checkout. Do not push, switch branch, or touch Main's checkout.";
 type DirectTabRecord = Omit<DirectTab, "turn" | "workspaceId" | "cwd"> & Partial<Pick<DirectTab, "turn" | "workspaceId" | "cwd">>
 	& { taskId: string; entryId: string; access?: "read" | "write"; display?: DirectDisplay };
 
@@ -274,6 +276,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		return Object.values(scope.repositories).map(({ root }) => root);
 	});
 	registerWorkspaceExtension(pi);
+	// Worktree integration briefly reserves Main's checkout through the same coordinator that admits writers.
+	const sharedAdmission = checkoutAdmission(pi);
 	/** Resolve a Role's package resources and route for a direct launch. */
 	const prepareDirectLaunch = async (role: Role, context: ExtensionContext, options: { modelClass?: ProfileName; model?: string }) => {
 		const resources = await resolveRolePackageResources(role, context);
@@ -426,7 +430,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		if (local.native && !local.nativeWrite) {
 			local.controller.abort();
 			await local.settled;
-			return local.nativeWorktree ? "Native worktree workflow cancelled. Its worktrees and branches are retained; inspect them and the saved sessions before continuing."
+			return local.nativeWorktree ? "Native worktree workflow cancelled. Worktrees and branches that Pi did not integrate are retained; inspect them and the saved sessions before continuing."
 				: "Native read workflow cancelled. Inspect its saved session before continuing.";
 		}
 		// Cancellation settles through the background finalizer; it must retain this
@@ -979,11 +983,18 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		let worktreeQueue: Promise<unknown> = Promise.resolve();
 		// A dependent worktree writer starts from its prerequisite writer's branch, which Main has not integrated yet.
 		const worktreesByName = new Map<string, WorktreeInfo>();
+		// Succeeded worktree writers in completion order, which puts each prerequisite before its dependent.
+		const integrationOrder: string[] = [];
+		const launchRef = writer && !writes ? await checkedOutRef(ctx.cwd) : undefined;
 		const result = () => {
 			const formatted = directResult(taskId, ref, workflow.mode, [...states.values()], [], local.recovery);
 			const ownerIndex = (id: string) => entries.find(({ id: entryId }) => id === entryId || id === `${entryId}:correction`)!.index;
-			const evidence = [...sessions].map(([id, session]) => `- ${ref}.${id.endsWith(":correction") ? entries.length + ownerIndex(id) + 1 : ownerIndex(id) + 1} · ${id} · native Pi session: ${session.sessionFile} · turn: ${session.turn}`);
-			return { ...formatted, content: [formatted.content, ...(evidence.length ? ["Native session evidence:", ...evidence] : [])].join("\n"), details: { ...formatted.details, sessions: [...sessions].map(([entryId, session]) => ({ entryId, ref: `${ref}.${entryId.endsWith(":correction") ? entries.length + ownerIndex(entryId) + 1 : ownerIndex(entryId) + 1}`, ...session })) } };
+			// Session paths stay in details and /subagent; Main needs only the references that continueFrom accepts.
+			const refs = [...sessions.keys()].map((id) => {
+				const index = ownerIndex(id), correction = id.endsWith(":correction");
+				return `${ref}.${correction ? entries.length + index + 1 : index + 1} ${entries[index]!.delegation.name}${correction ? " (correction)" : ""}`;
+			});
+			return { ...formatted, content: [formatted.content, ...(refs.length ? [`Worker refs for continueFrom: ${refs.join(" · ")}`] : [])].join("\n"), details: { ...formatted.details, sessions: [...sessions].map(([entryId, session]) => ({ entryId, ref: `${ref}.${entryId.endsWith(":correction") ? entries.length + ownerIndex(entryId) + 1 : ownerIndex(entryId) + 1}`, ...session })) } };
 		};
 		const abort = () => controller.abort(signal?.reason);
 		if (inline) signal?.addEventListener("abort", abort, { once: true });
@@ -1147,33 +1158,37 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 							verifying = false;
 						}
 						let commits: number | undefined;
+						let autoCommit: string | undefined;
 						if (worktree) {
-							// A worktree writer succeeds only with committed work and nothing left behind; ignored files may remain.
+							// A worktree writer succeeds with committed work and nothing left behind; Pi commits leftovers, and ignored files may remain.
+							const inspect = async () => {
+								const inspection = await inspectWorktreeDirty(worktree!.path, runGit, false);
+								if (inspection.failure) throw new Error(`Cannot prove that worktree ${worktree!.path} (branch ${worktree!.branch}) is clean: ${inspection.failure}.`);
+								return inspection.dirty;
+							};
+							if (await inspect()) autoCommit = await commitLeftovers(worktree.path, entry.delegation.name);
 							const counted = await runGit(["rev-list", "--count", `${worktree.baseCommit}..${worktree.branch}`], worktree.path);
 							const count = Number(counted.stdout.trim());
 							if (counted.code !== 0 || !/^\d+$/.test(counted.stdout.trim())) throw new Error(`Cannot count commits on ${worktree.branch}: git rev-list exited ${counted.code}: ${counted.stderr.trim().slice(0, 200) || "no diagnostic"}.`);
-							const inspection = await inspectWorktreeDirty(worktree.path, runGit, false);
-							if (inspection.failure) throw new Error(`Cannot prove that worktree ${worktree.path} (branch ${worktree.branch}) is clean: ${inspection.failure}.`);
-							if (count === 0 || inspection.dirty) {
-								throw new Error(`Worktree writer ${[...(count === 0 ? ["made no commit"] : []), ...(inspection.dirty ? ["left uncommitted changes"] : [])].join(" and ")} in ${worktree.path} (branch ${worktree.branch}). The worktree is retained; inspect it before retrying.`);
+							const dirty = await inspect();
+							if (count === 0 || dirty) {
+								throw new Error(`Worktree writer ${[...(count === 0 ? ["made no change"] : []), ...(dirty ? ["left uncommitted runtime state under .context/pi-harness"] : [])].join(" and ")} in ${worktree.path} (branch ${worktree.branch}). The worktree is retained; inspect it before retrying.`);
 							}
 							commits = count;
+							integrationOrder.push(entry.id);
 						}
 						const checkout = selected && selectedBefore ? { kind: "repositories" as const, notes: Object.fromEntries(await Promise.all(Object.entries(selected.repositories).map(async ([name, repo]) => [name, await checkoutNote(repo.root, selectedBefore!.get(name), writes)] as const))) } : await checkoutNote(worktree?.cwd ?? ctx.cwd, before, writes || Boolean(worktree), entry.delegation.paths);
 						if (recoveryOptions) recoveryOutput = output.text;
 						if (graph && output.answerFile) references.set(entry.delegation.name, answerReference(output.answerFile, output.text));
 						journal?.finish(entry.index, true, output.text, output.answerFile);
 						states.set(entry.id, { ...states.get(entry.id)!, status: "succeeded", assistantOutput: output.inline + acceptanceNote, ...(output.answerFile ? { answerFile: output.answerFile } : {}), elapsedMs: Date.now() - started, ...(checkout ? { checkout } : {}),
-							...(worktree ? { worktree: { path: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit, commits } } : {}) });
+							...(worktree ? { worktree: { path: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit, commits, ...(autoCommit ? { autoCommit } : {}) } } : {}) });
 						finishWidgetItem(entry.id, "success");
 						return output.text;
 					} catch (error) {
 						if (writes && !graph && !verifying && error instanceof DirectReportedOutcomeError && error.outcome === "blocked") reportedBlocked.add(entry.id);
 						// A worktree writer's failed acceptance stays in its own worktree; the checkout and other tasks are unaffected.
-						if (verifying && writes) {
-							stopDispatch = true;
-							local.recovery = "Acceptance did not complete successfully; inspect the edits and close the workflow to release the checkout.";
-						}
+						if (verifying && writes) stopDispatch = true;
 						if (graph && writes) {
 							const ownedSessions = [sessions.get(entry.id), sessions.get(`${entry.id}:correction`)].filter((session): session is NativeSession => session !== undefined);
 							if (proofAttempted) stopDispatch = true;
@@ -1203,6 +1218,15 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 					prelaunchFailures.add(entry.id); // No worker was launched for this entry.
 				});
 				if (writes && !controller.signal.aborted && !stopDispatch && [...states.values()].every((state) => state.status === "succeeded" || (state.status === "rejected" && (prelaunchFailures.has(state.id) || reportedBlocked.has(state.id))) || ((prelaunchFailures.size > 0 || reportedBlocked.size > 0) && (state.status === "blocked" || state.status === "pending")))) await local.close!(() => current());
+				if (launchRef !== undefined && integrationOrder.length && !controller.signal.aborted && current()) {
+					const targets = integrationOrder.map((id) => states.get(id)!.worktree!);
+					let integrations: Awaited<ReturnType<typeof integrateWorktrees>>;
+					try {
+						const key = await checkoutKey(pi, ctx);
+						integrations = await integrateWorktrees({ cwd: ctx.cwd, launchRef, targets, signal: controller.signal, reserve: async () => sharedAdmission.reserve(`pi-subagent-integration:${taskId}`, key) });
+					} catch (error) { integrations = targets.map(() => ({ integrated: false as const, reason: boundedError(error).message })); }
+					integrationOrder.forEach((id, index) => { const state = states.get(id)!; states.set(id, { ...state, worktree: { ...state.worktree!, integration: integrations[index]! } }); });
+				}
 			} catch { /* Cancellation and worker failures are reflected in the entry states. */ }
 			finally {
 				if (controller.signal.aborted) try { journal?.stop(); } catch (error) { if (ctx.hasUI) ctx.ui.notify(`Recovery journal: ${boundedError(error).message}`, "warning"); }
@@ -1213,7 +1237,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 					for (const session of sessions.values()) nativeSessionClaims.delete(session.sessionFile);
 				}
 				if (writes && directTasks.has(taskId)) {
-					if (!sessions.size) {
+					// A failed writer also releases after proved termination; its edits stay for Main to inspect, without a Close call.
+					if (!sessions.size || !controller.signal.aborted) {
 						try { await local.close!(() => current()); } catch { /* Preserve unresolved admission. */ }
 					}
 					if (directTasks.has(taskId)) local.recovery ??= "Native writer completion or termination is unproved; use local Close or the human reconciler after restart.";
@@ -1234,7 +1259,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			}
 			finally { signal?.removeEventListener("abort", abort); }
 		}
-		return { content: [{ type: "text" as const, text: `Native direct ${writes ? "write" : writer ? "worktree write" : "read"} started · ${ref} · ${taskId}. ${entries.length} task(s); one follow-up will arrive in this session. Use /subagent to cancel. ${writes ? "Checkout admission stays held until completion and process termination are proved." : writer ? "Worktree writers hold no checkout admission; each result names its branch for git cherry-pick." : "Read access is not enforced."}` }], details: { taskId, mode: workflow.mode, entries: entries.map(({ id, index, delegation }) => ({ id, index, name: delegation.name, role: delegation.role })) } };
+		return { content: [{ type: "text" as const, text: `Native direct ${writes ? "write" : writer ? "worktree write" : "read"} started · ${ref} · ${taskId}. ${entries.length} task(s); one follow-up will arrive in this session. Continue independent work or end your turn; do not poll. ${writes ? "Checkout admission stays held until process termination is proved." : writer ? "Pi cherry-picks each succeeded worktree branch into this checkout at the end." : "Read access is not enforced."}` }], details: { taskId, mode: workflow.mode, entries: entries.map(({ id, index, delegation }) => ({ id, index, name: delegation.name, role: delegation.role })) } };
 	};
 
 	/** Main's own release of a reservation that no live owner in this process holds: stop every saved lease holder,
@@ -1296,7 +1321,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		promptSnippet: "Delegate a task in the existing checkout",
 		promptGuidelines: [
 			"Keep small mechanical tasks in Main. For direct work supply role, name, task, access. Use dependsOn names in tasks for prerequisites, or pass {previous} through a chain. Scope each brief and verify worker evidence.",
-			"Direct work shares the checkout. Reads run concurrently without a sandbox. Any possible mutation needs write access and reserves the checkout. For two or more independent writers, set isolation \"worktree\" on the request: each writer then commits in its own Git worktree and branch, runs in parallel, and holds no checkout admission; Main integrates each branch with git cherry-pick. For direct writers, optional verification runs structured executable and args checks with acceptance criteria, then at most one correction. dryRun previews a task.",
+			"Direct work shares the checkout. Reads run concurrently without a sandbox. Any possible mutation needs write access and reserves the checkout. For two or more independent writers, set isolation \"worktree\" on the request: each writer then commits in its own Git worktree and branch, runs in parallel, and holds no checkout admission; Pi then cherry-picks each succeeded branch into this checkout and removes it, and Main resolves only a reported conflict. For direct writers, optional verification runs structured executable and args checks with acceptance criteria, then at most one correction. dryRun previews a task.",
 			"Print and JSON return the answer inline. Other sessions receive one follow-up. Set wait=true to return inline when Main needs the result immediately. Use continueFrom for a follow-up with the same Role. To stop active work, send mode cancel with its exact workflow id, then inspect partial changes. Cancel also stops and releases a recovered writer reservation that blocks Main after a restart.",
 			MODEL_CLASS_GUIDANCE,
 		],

@@ -573,6 +573,7 @@ if (prompt.includes("short-delay")) await new Promise(resolve => setTimeout(reso
 if (prompt.includes("span-log")) appendFileSync(${JSON.stringify(join(agentDir, "spans.log"))}, "end\\n");
 if (prompt.includes("ignored-file")) { writeFileSync(".gitignore", "deps/\\n"); mkdirSync("deps"); writeFileSync("deps/installed.txt", "ignored"); }
 if (prompt.includes("commit-worktree") || prompt.includes("dirty-worktree")) writeFileSync("feature-" + id + ".txt", "changed");
+if (prompt.includes("conflict-file")) writeFileSync("shared.txt", id);
 if (prompt.includes("commit-worktree")) { execFileSync("git", ["add", "-A"]); execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "feat: worktree change"]); }
 if (prompt.includes("leftover-worktree")) writeFileSync("leftover-" + id + ".txt", "uncommitted");
 appendFileSync(file, JSON.stringify({ type: "message", id, parentId: null, message: { role: "user", content: [{ type: "text", text: prompt }] } }) + "\\n");
@@ -599,7 +600,8 @@ test("native direct inline chain retains full answers and passes exact previous 
 		assert.match(result.content[0].text, /chain-ok/);
 		assert.equal(result.details.sessions.length, 2);
 		assert.deepEqual(result.details.sessions.map((session: any) => session.ref), ["D1.1", "D1.2"]);
-		assert.match(result.content[0].text, /D1\.1 .*native Pi session:/);
+		assert.match(result.content[0].text, /Worker refs for continueFrom: D1\.1 First · D1\.2 Second/);
+		assert.doesNotMatch(result.content[0].text, /session\.jsonl/, "session paths stay out of Main's text");
 		const large = await app.tool.execute("large", { mode: "direct", role: "worker", name: "Large", task: "large-answer", access: "read" }, undefined, undefined, app.ctx);
 		assert.equal((await readFile(large.details.entries[0].answerFile, "utf8")).length, 6000);
 		assert.match(large.content[0].text, /Answer truncated/);
@@ -676,7 +678,7 @@ test("native writers hold competing admission, run serially, report changes, and
 	});
 });
 
-test("native writer failure and uncertain lease retain admission until guarded local cleanup", async () => {
+test("a proved-stopped failed writer releases admission; an uncertain lease keeps it until guarded local cleanup", async () => {
 	await nativeEnvironment(async () => {
 		for (const failure of ["bad-completion", "failed-completion", "uncertain-lease", "bad-protocol"]) {
 			let uncertain = failure === "uncertain-lease";
@@ -697,6 +699,13 @@ test("native writer failure and uncertain lease retain admission until guarded l
 			assert.equal(details.cost, 0.03);
 			assert.equal(details.entries[1].tokens, undefined);
 			assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native").length, 1);
+			if (!uncertain) {
+				assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "released", toolName: "edit", input: {} }, app.ctx), undefined, `${failure}: a proved-stopped failed writer must not keep the checkout`);
+				assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1)!.data.release, "proved");
+				assert.doesNotMatch(app.sentMessages[0]!.message.content, /termination unproved/);
+				for (const session of details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+				continue;
+			}
 			const held = await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx);
 			assert.equal(held.block, true);
 			assert.match(held.reason, /whatever path or project its input names/, "the block must state that it covers every Main tool, not only the named checkout");
@@ -712,11 +721,9 @@ test("native writer failure and uncertain lease retain admission until guarded l
 			app.ctx.ui.select = async (_title, choices) => menu++ === 0 ? choices.find((choice) => choice.startsWith("  "))
 				: menu === 2 ? choices.find((choice) => choice.startsWith("Close/cancel")) : undefined;
 			await app.commands.get("subagent")!.handler("", app.ctx);
-			if (uncertain) {
-				assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "still-blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
-				uncertain = false; menu = 0;
-				await app.commands.get("subagent")!.handler("", app.ctx);
-			}
+			assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "still-blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
+			uncertain = false; menu = 0;
+			await app.commands.get("subagent")!.handler("", app.ctx);
 			assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "released", toolName: "edit", input: {} }, app.ctx), undefined);
 			for (const session of app.sentMessages[0]!.message.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 		}
@@ -768,12 +775,7 @@ test("native cleanup keeps admission when the session scope changes during lease
 		await app.tool.execute("scope", params, undefined, undefined, app.ctx);
 		app.handlers.get("tool_result")!({ toolCallId: "scope" });
 		await waitFor(() => app.sentMessages.length === 1);
-		let menu = 0;
-		app.ctx.hasUI = true;
-		app.ctx.ui.select = async (_title, choices) => menu++ === 0 ? choices.find((choice) => choice.startsWith("  "))
-			: menu === 2 ? choices.find((choice) => choice.startsWith("Close/cancel")) : undefined;
-		await app.commands.get("subagent")!.handler("", app.ctx);
-		assert.equal(changed, true);
+		assert.equal(changed, true, "the automatic release inspected the lease");
 		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
 		assert.notEqual(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1)!.data.state, "released");
 		for (const session of app.sentMessages[0]!.message.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
@@ -856,13 +858,15 @@ async function committedRepository(t: { after: (fn: () => Promise<void>) => void
 	t.after(() => rm(cwd, { recursive: true, force: true }));
 	const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd, encoding: "utf8" }).trim();
 	git("init", "-q");
+	// Pi's own commits (leftovers, cherry-picks) use the repository identity.
+	for (const [key, value] of [["user.name", "Test"], ["user.email", "test@example.com"], ["commit.gpgsign", "false"]]) git("config", key!, value!);
 	await writeFile(join(cwd, "base.txt"), "base");
 	git("add", "base.txt");
 	git("commit", "-qm", "base");
 	return { cwd, git, head: git("rev-parse", "HEAD") };
 }
 
-test("worktree writers run in parallel, commit on their own branches, and leave Main's checkout unchanged", { timeout: 30_000 }, async (t) => {
+test("worktree writers run in parallel, commit leftovers, and integrate into Main's checkout", { timeout: 30_000 }, async (t) => {
 	await nativeEnvironment(async (agentDir) => {
 		const { cwd, git, head } = await committedRepository(t);
 		const app = harness({ cwd, lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
@@ -875,41 +879,63 @@ test("worktree writers run in parallel, commit on their own branches, and leave 
 			{ role: "worker", name: "Dirty", task: "dirty-worktree", access: "write" },
 			{ role: "worker", name: "Leftover", task: "commit-worktree leftover-worktree", access: "write" },
 			{ role: "worker", name: "Next", task: "commit-worktree", access: "write", dependsOn: ["One"] },
+			{ role: "worker", name: "Idle", task: "no change", access: "write" },
 		] };
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "worktrees", toolName: "delegate_task", input: params }, app.ctx), undefined);
 		const result = await app.tool.execute("worktrees", params, undefined, undefined, app.ctx);
 		app.handlers.get("tool_result")!({ toolCallId: "worktrees" });
 		const text = result.content[0].text;
 		const entries = result.details.entries;
-		assert.deepEqual(entries.map((entry: any) => entry.status), ["succeeded", "succeeded", "succeeded", "rejected", "rejected", "succeeded"], text);
+		assert.deepEqual(entries.map((entry: any) => entry.status), ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "rejected"], text);
 		const spans = (await readFile(join(agentDir, "spans.log"), "utf8")).trim().split("\n");
 		assert.deepEqual(spans.slice(0, 3), ["start", "start", "start"], "both worktree writers and the reader overlap");
-		for (const entry of entries.slice(0, 2)) {
-			const { path, branch, baseCommit, commits } = entry.worktree;
-			assert.equal(baseCommit, head);
-			assert.equal(commits, 1);
-			assert.match(branch, /^pi-subagent\/subagent-(one|two)-[0-9a-f]{24}$/);
-			assert.equal(git("rev-list", "--count", `${head}..${branch}`), "1");
-			assert.ok(text.includes(`Integrate: git cherry-pick ${head}..${branch}`), text);
-			assert.ok(text.includes(`Clean up after integration: git worktree remove ${path} && git branch -D ${branch}`), text);
+		for (const entry of [entries[0], entries[1], entries[3], entries[4], entries[5]]) {
+			assert.equal(entry.worktree.integration.integrated, true, text);
+			assert.equal(existsSync(entry.worktree.path), false, "an integrated worktree is removed");
+			assert.equal(git("branch", "--list", entry.worktree.branch), "", "an integrated branch is deleted");
 		}
-		assert.notEqual(entries[0].worktree.path, entries[1].worktree.path);
-		const dirty = entries[3].worktree;
-		assert.ok(text.includes(`made no commit and left uncommitted changes in ${dirty.path} (branch ${dirty.branch})`), text);
-		assert.ok(existsSync(join(dirty.path, ".git")), "a rejected worktree is retained");
-		assert.ok(existsSync(join(entries[0].worktree.path, "deps", "installed.txt")), "an ignored file does not fail a writer");
-		const leftover = entries[4].worktree;
-		assert.ok(text.includes(`Worktree writer left uncommitted changes in ${leftover.path} (branch ${leftover.branch})`), text);
-		const next = entries[5].worktree;
-		assert.equal(next.baseCommit, git("rev-parse", entries[0].worktree.branch), "a dependent writer starts from its prerequisite writer's branch");
-		assert.equal(git("rev-list", "--count", `${head}..${next.branch}`), "2");
-		assert.equal(git("rev-parse", "HEAD"), head);
+		assert.ok(text.includes("Integrated 1 commit(s) into Main's checkout"), text);
+		assert.ok(text.includes("Worktree and branch removed."), text);
+		assert.match(entries[3].worktree.autoCommit, /^[0-9a-f]{40}$/, "Pi commits a writer's uncommitted changes");
+		assert.equal(entries[4].worktree.commits, 2, "leftovers become a second commit");
+		assert.equal(git("rev-list", "--count", `${head}..HEAD`), "6", "Main receives every succeeded writer's commits");
+		assert.match(git("log", "--format=%s", `${head}..HEAD`), /chore\(subagent\): commit remaining work for dirty/);
 		assert.equal(git("status", "--porcelain", "--untracked-files=all"), "", "Main's checkout stays clean");
+		const next = entries[5].worktree;
+		assert.equal(git("rev-list", "--count", `${head}..${next.baseCommit}`), "1", "a dependent writer starts from its prerequisite writer's branch");
+		const idle = entries[6];
+		assert.ok(text.includes(`Worktree writer made no change in ${idle.worktree.path} (branch ${idle.worktree.branch})`), text);
+		assert.ok(existsSync(join(idle.worktree.path, ".git")), "a rejected worktree is retained");
 		assert.equal(app.sessionEntries.some(({ customType }) => customType === "subagent-direct-admission"), false, "worktree writers hold no checkout admission");
 		const records = app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native").map(({ data }) => data);
-		assert.deepEqual(records.filter((record) => record.worktree).map((record) => record.worktree.branch).sort(), [entries[0], entries[1], entries[3], entries[4], entries[5]].map((entry: any) => entry.worktree.branch).sort());
 		assert.match(await readFile(records.find((record) => record.worktree)!.sessionFile, "utf8"), /Worktree writer: you work in a fresh Git worktree/);
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after", toolName: "edit", input: {} }, app.ctx), undefined);
+		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
+	});
+});
+
+test("a conflicting worktree branch is aborted and left for Main", { timeout: 30_000 }, async (t) => {
+	await nativeEnvironment(async () => {
+		const { cwd, git, head } = await committedRepository(t);
+		const app = harness({ cwd, lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
+		app.ctx.mode = "print";
+		await app.handlers.get("session_start")!({}, app.ctx);
+		const params = { mode: "direct", isolation: "worktree", tasks: [
+			{ role: "worker", name: "First", task: "commit-worktree conflict-file", access: "write" },
+			{ role: "worker", name: "Second", task: "commit-worktree conflict-file", access: "write" },
+		] };
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "conflict", toolName: "delegate_task", input: params }, app.ctx), undefined);
+		const result = await app.tool.execute("conflict", params, undefined, undefined, app.ctx);
+		app.handlers.get("tool_result")!({ toolCallId: "conflict" });
+		const text = result.content[0].text;
+		const integrations = result.details.entries.map((entry: any) => entry.worktree.integration);
+		assert.deepEqual(integrations.map((item: any) => item.integrated).sort(), [false, true], text);
+		const kept = result.details.entries.find((entry: any) => !entry.worktree.integration.integrated).worktree;
+		assert.match(kept.integration.reason, /cherry-pick conflicted in shared\.txt; aborted/);
+		assert.ok(text.includes(`Integrate: git cherry-pick ${kept.baseCommit}..${kept.branch}`), text);
+		assert.ok(existsSync(join(kept.path, ".git")), "the conflicting worktree is retained");
+		assert.equal(git("rev-list", "--count", `${head}..HEAD`), "1");
+		assert.equal(git("status", "--porcelain", "--untracked-files=all"), "", "the aborted cherry-pick leaves Main clean");
 		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 	});
 });
@@ -1121,7 +1147,7 @@ test("a blocked native read cannot launch its dependent writer", async () => {
 	});
 });
 
-test("native cancellation recovers evidence after a pre-launch append failure", async () => {
+test("a writer recovers evidence after a pre-launch append failure and releases without cancel", async () => {
 	await nativeEnvironment(async () => {
 		let fail = true;
 		const app = harness({ onAppendEntry: (kind) => {
@@ -1133,15 +1159,13 @@ test("native cancellation recovers evidence after a pre-launch append failure", 
 		const started = await app.tool.execute("writer", params, undefined, undefined, app.ctx);
 		app.handlers.get("tool_result")!({ toolCallId: "writer" });
 		await waitFor(() => app.sentMessages.length === 1);
-		const cancel = { mode: "cancel", id: started.details.taskId };
-		const result = await app.tool.execute("close", cancel, undefined, undefined, app.ctx);
-		assert.equal(result.details.outcome, "cancelled");
+		assert.ok(app.sessionEntries.some((entry) => entry.customType === "subagent-direct-native" && entry.data.taskId === started.details.taskId), "the release saves the pending evidence");
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "edit-after", toolName: "edit", input: {} }, app.ctx), undefined);
 		for (const entry of app.sessionEntries.filter((item) => item.customType === "subagent-direct-native")) await rm(dirname(entry.data.sessionFile), { recursive: true, force: true });
 	});
 });
 
-test("native Close releases a writer after confirmed process creation failure", async (t) => {
+test("a writer releases admission after confirmed process creation failure", async (t) => {
 	await nativeEnvironment(async () => {
 		const root = await realpath(await mkdtemp(join(tmpdir(), "subagent-spawn-")));
 		t.after(() => rm(root, { recursive: true, force: true }));
@@ -1159,15 +1183,14 @@ test("native Close releases a writer after confirmed process creation failure", 
 		assert.equal(app.sentMessages[0].message.details.outcome, "failed");
 		assert.match(app.sentMessages[0].message.content, /ENOENT/);
 		await mkdir(cwd);
-		const cancel = await app.tool.execute("close", { mode: "cancel", id: result.details.taskId }, undefined, undefined, app.ctx);
-		assert.equal(cancel.details.outcome, "cancelled");
+		await assert.rejects(app.tool.execute("close", { mode: "cancel", id: result.details.taskId }, undefined, undefined, app.ctx), /locally owned workflow/, "nothing is left to cancel");
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "edit-after", toolName: "edit", input: {} }, app.ctx), undefined);
 		for (const entry of app.sessionEntries.filter((item) => item.customType === "subagent-direct-native")) await rm(dirname(entry.data.sessionFile), { recursive: true, force: true });
 	});
 });
 
 
-test("native Close releases a chain when the preceding answer cannot enter the next process argument", async () => {
+test("a chain releases admission when the preceding answer cannot enter the next process argument", async () => {
 	await nativeEnvironment(async () => {
 		const app = harness({ lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
 		await app.handlers.get("session_start")!({}, app.ctx);
@@ -1182,7 +1205,7 @@ test("native Close releases a chain when the preceding answer cannot enter the n
 		const { details } = app.sentMessages[0].message;
 		assert.deepEqual(details.entries.map((entry: any) => entry.status), ["succeeded", "rejected"]);
 		assert.match(app.sentMessages[0].message.content, /NUL bytes/);
-		await app.tool.execute("cancel", { mode: "cancel", id: started.details.taskId }, undefined, undefined, app.ctx);
+		assert.equal(started.details.taskId, details.taskId);
 		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "edit-after", toolName: "edit", input: {} }, app.ctx), undefined);
 		for (const session of details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 	});
@@ -1199,7 +1222,7 @@ test("Herdr direct launches use native Pi in print, JSON, RPC, and quiet session
 				await app.handlers.get("session_start")!({}, app.ctx);
 				const result = await app.tool.execute(`mode-${mode}`, { role: "worker", name: "Read", task: "first-step", access: "read", wait: true }, undefined, undefined, app.ctx);
 				assert.equal(result.details.entries[0].status, "succeeded");
-				assert.match(result.content[0].text, /native Pi session/);
+				assert.match(result.content[0].text, /Worker refs for continueFrom: D1\.1 Read/);
 				assert.equal(app.widget, undefined);
 				await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
 				await app.handlers.get("session_shutdown")!({}, app.ctx);
@@ -1342,7 +1365,7 @@ test("live dependent calculates from the saved correction beyond its excerpt", a
 	});
 });
 
-test("native graph retains writer admission and continues an unrelated branch after a proved failure", async () => {
+test("native graph continues an unrelated branch after a proved failure and then releases admission", async () => {
 	await nativeEnvironment(async () => {
 		const app = harness({ lsof: async () => ({ code: 1, stdout: "", stderr: "", killed: false }) });
 		app.ctx.mode = "print";
@@ -1357,8 +1380,7 @@ test("native graph retains writer admission and continues an unrelated branch af
 		app.handlers.get("tool_result")!({ toolCallId: "graph-writer" });
 		assert.deepEqual(result.details.entries.map((entry: any) => entry.status), ["blocked", "rejected", "succeeded"]);
 		assert.equal(result.details.sessions.length, 2);
-		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
-		await app.tool.execute("cancel", { mode: "cancel", id: result.details.taskId }, undefined, undefined, app.ctx);
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "released", toolName: "edit", input: {} }, app.ctx), undefined);
 		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 	});
 });
@@ -1412,7 +1434,7 @@ test("native acceptance runs real checks and retains distinct correction evidenc
 	});
 });
 
-test("a zero correction limit retains the rejected writer until explicit Close", async (t) => {
+test("a zero correction limit rejects the writer and releases admission after proof", async (t) => {
 	await nativeEnvironment(async (agentDir) => {
 		await writeFile(join(agentDir, "config", "pi-subagent", "config.json"), JSON.stringify({ maxCorrections: 0 }));
 		const cwd = await realpath(await mkdtemp(join(tmpdir(), "native-no-correction-")));
@@ -1429,10 +1451,8 @@ test("a zero correction limit retains the rejected writer until explicit Close",
 		assert.equal(result.details.sessions.length, 1);
 		assert.equal(result.details.entries[0].tokens, 115);
 		await assert.rejects(readFile(join(cwd, "marker.txt")), { code: "ENOENT" });
-		assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1).data.state, "held");
-		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "after-check", toolName: "edit", input: {} }, app.ctx)).block, true);
-		await app.tool.execute("close", { mode: "cancel", id: result.details.taskId }, undefined, undefined, app.ctx);
-		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-close", toolName: "edit", input: {} }, app.ctx), undefined);
+		assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-admission").at(-1).data.release, "proved");
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-check", toolName: "edit", input: {} }, app.ctx), undefined);
 		await rm(dirname(result.details.sessions[0].sessionFile), { recursive: true, force: true });
 	});
 });
@@ -1452,7 +1472,7 @@ test("two writers share the workflow correction allowance", async (t) => {
 		assert.deepEqual(result.details.entries.map((entry: any) => entry.status), ["succeeded", "rejected"]);
 		assert.match(result.content[0].text, /correction limit reached/);
 		assert.equal(result.details.sessions.length, 3);
-		assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "after-shared", toolName: "edit", input: {} }, app.ctx)).block, true);
+		assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-shared", toolName: "edit", input: {} }, app.ctx), undefined);
 		for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 	});
 });
@@ -1476,11 +1496,9 @@ test("native acceptance never retries twice-failed or uncertain checks", { timeo
 			app.handlers.get("tool_result")!({ toolCallId: "reject" });
 			assert.deepEqual(result.details.entries.map((entry: any) => entry.status), ["rejected", "skipped"]);
 			assert.equal(result.details.sessions.length, uncertain ? 1 : 2);
-			if (uncertain) assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
-			else {
-				assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "after-check", toolName: "edit", input: {} }, app.ctx)).block, true);
-				assert.match(result.content[0].text, /Acceptance failed after one correction/);
-			}
+			// An uncertain check outcome permits no correction, but proved process quiescence still releases the checkout.
+			assert.equal(await app.handlers.get("tool_call")!({ toolCallId: "after-check", toolName: "edit", input: {} }, app.ctx), undefined, uncertainty);
+			if (!uncertain) assert.match(result.content[0].text, /Acceptance failed after one correction/);
 			for (const session of result.details.sessions) await rm(dirname(session.sessionFile), { recursive: true, force: true });
 		}
 	});
@@ -1512,7 +1530,9 @@ test("acceptance timeout and cancellation do not start correction", { timeout: 6
 			}
 			app.handlers.get("tool_result")!({ toolCallId: "interrupt" });
 			assert.equal(app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native").length, 1);
-			assert.equal((await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx)).block, true);
+			const after = await app.handlers.get("tool_call")!({ toolCallId: "blocked", toolName: "edit", input: {} }, app.ctx);
+			if (cancel) assert.equal(after.block, true, "cancellation keeps admission for explicit cleanup");
+			else assert.equal(after, undefined, "a timed-out check releases after proved quiescence");
 			for (const entry of app.sessionEntries.filter(({ customType }) => customType === "subagent-direct-native")) await rm(dirname(entry.data.sessionFile), { recursive: true, force: true });
 		}
 	});

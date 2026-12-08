@@ -149,16 +149,27 @@ export function exactDirectAnswer(jsonl: string, prompt: string, requireSuccess 
 	}).join("\n");
 	if (!text.trim()) throw new Error("Pi persisted an empty final answer.");
 	if (!requireSuccess) return text;
-	let completion: Json;
-	try { completion = JSON.parse(text) as Json; }
-	catch (error) { throw new Error("Pi write-access final answer must be a JSON completion object.", { cause: error }); }
-	if (!completion || typeof completion !== "object" || Array.isArray(completion)
-		|| !DIRECT_OUTCOMES.some((outcome) => outcome === completion.outcome)
-		|| typeof completion.answer !== "string" || !completion.answer.trim()) {
-		throw new Error("Pi write-access completion must have a valid outcome and a non-empty answer.");
-	}
-	if (completion.outcome !== "succeeded") throw new DirectReportedOutcomeError(completion.outcome as "failed" | "blocked", completion.answer);
+	const completion = directCompletion(text);
+	if (completion.outcome !== "succeeded") throw new DirectReportedOutcomeError(completion.outcome, completion.answer);
 	return completion.answer;
+}
+
+/** The whole answer, or its final JSON object after prose or inside a code fence; a rerun would cost the worker's whole task. */
+function directCompletion(text: string): { outcome: (typeof DIRECT_OUTCOMES)[number]; answer: string } {
+	const trimmed = text.trim();
+	const starts = [...trimmed.matchAll(/^[ \t]*\{/gm)].map((match) => match.index).reverse();
+	let parsed = false;
+	for (const candidate of [trimmed, ...starts.map((start) => trimmed.slice(start).replace(/\r?\n[ \t]*```[ \t]*$/, ""))]) {
+		let completion: Json;
+		try { completion = JSON.parse(candidate) as Json; } catch { continue; }
+		parsed = true;
+		if (completion && typeof completion === "object" && !Array.isArray(completion)
+			&& DIRECT_OUTCOMES.some((outcome) => outcome === completion.outcome)
+			&& typeof completion.answer === "string" && completion.answer.trim()) {
+			return { outcome: completion.outcome as (typeof DIRECT_OUTCOMES)[number], answer: completion.answer };
+		}
+	}
+	throw new Error(parsed ? "Pi write-access completion must have a valid outcome and a non-empty answer." : "Pi write-access final answer must be a JSON completion object.");
 }
 
 /** Measured from one session read; each field is absent when no turn record carried it. */

@@ -27,5 +27,6 @@ Version 31 starts native Pi workers in existing checkouts and displays them in t
 | Decision | Reason |
 | --- | --- |
 | A direct request can set `isolation: "worktree"`. Each writer then works and commits in its own Git worktree and branch, and holds no checkout admission. | Independent writers can run in parallel without the retired isolated engine. |
-| Main integrates each branch with `git cherry-pick`. The extension never merges or removes a worktree. | Main keeps control of its checkout. A failed or rejected writer keeps its work for inspection. |
+| After the workflow ends, the extension cherry-picks each succeeded branch into Main's checkout under a short checkout reservation, then removes that worktree and branch. A conflict aborts the cherry-pick and leaves that branch and every later branch for Main. | Integration was a fixed sequence of Main tool calls for each writer. The reservation keeps Main's own writes out of the operation. A failed, rejected or conflicting writer keeps its work for inspection. |
+| The extension commits what a worktree writer leaves uncommitted, except `.context/pi-harness`. | A writer that forgot to commit had finished work that the task rejected. Pi runtime state can hold install logs and is never committed. |
 | A worktree writer is still a writer for recovery and completion rules. | A restarted Pi cannot prove the old worker stopped, so it never dispatches the workflow again. |

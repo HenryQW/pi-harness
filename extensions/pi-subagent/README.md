@@ -28,7 +28,7 @@ Direct writes immediately affect your checkout. The extension holds the checkout
 
 Each writer can run up to three acceptance checks within the configured worker timeout. Checks require `/usr/bin/python3`. Linux also requires `libseccomp.so.2`. On macOS, checks that use `posix_spawn` to start children receive a permission error.
 
-A writer can correct one failed check if the workflow has corrections left. Set `maxCorrections` to zero to disable corrections. After a final acceptance failure, inspect the edits and close the workflow to release the checkout.
+A writer can correct one failed check if the workflow has corrections left. Set `maxCorrections` to zero to disable corrections. After a final acceptance failure, the writer releases the checkout when Pi proves that it stopped. Inspect its edits before you build on them.
 
 ```json
 {
@@ -44,7 +44,7 @@ A writer can correct one failed check if the workflow has corrections left. Set 
 
 Set `isolation` to `"worktree"` to run two or more independent writers in parallel. Each writer works in its own Git worktree on its own branch, created from your `HEAD`. A worktree writer holds no checkout admission, so you can keep working in your checkout. A writer that depends on one other writer through `dependsOn` starts from that writer's branch.
 
-A worktree writer must commit all its changes. The task fails if the branch has no new commit or the worktree has uncommitted changes. The result names the worktree and branch, and gives the `git cherry-pick` command to integrate it. The extension never merges, removes, or deletes a worktree. Ignored files such as `node_modules` are not in a new worktree.
+Pi commits any changes that a writer leaves uncommitted. The task fails only if the branch has no new commit. When all tasks end, Pi cherry-picks each succeeded branch into your checkout, then removes its worktree and branch. It holds your checkout briefly, so your own write tools wait. A conflict, staged changes, a detached or switched branch, or a Git operation in progress stops integration. That branch keeps its worktree, and the result gives the `git cherry-pick` command. Ignored files such as `node_modules` are not in a new worktree.
 
 ```json
 {

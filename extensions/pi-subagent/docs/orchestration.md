@@ -86,7 +86,7 @@ Direct `changeset` is rejected. Use `verification` to attach acceptance checks. 
 
 Use unique names in a dependency graph. Unknown prerequisites and cycles fail before launch. A dependent receives up to 4,096 bytes of prerequisite answer excerpts. For each truncated excerpt, the runtime supplies a `fullAnswer` field with the private file path, byte count, and SHA-256 digest. Pi verifies the bytes and gives the dependent a private read-only copy. A missing or changed file blocks that dependent. Short answers need no reference. The result preserves the original task order.
 
-Each writer accepts up to three checks. Each check runs the specified executable and arguments in the writer's checkout, with its process lease. Use only checks authorized for that checkout. Each check stops at the shorter of its requested deadline and the configured worker maximum runtime (`timeout.maxMinutes`). Each check retains up to 8,192 bytes of combined output. A definite nonzero exit permits one correction per writer while the workflow has corrections left. The workflow shares `maxCorrections` across its writers. Set it to zero to return the failed check immediately. After a final acceptance failure, inspect the edits and explicitly close the workflow to release the checkout. A timeout, cancellation or uncertain termination also requires inspection.
+Each writer accepts up to three checks. Each check runs the specified executable and arguments in the writer's checkout, with its process lease. Use only checks authorized for that checkout. Each check stops at the shorter of its requested deadline and the configured worker maximum runtime (`timeout.maxMinutes`). Each check retains up to 8,192 bytes of combined output. A definite nonzero exit permits one correction per writer while the workflow has corrections left. The workflow shares `maxCorrections` across its writers. Set it to zero to return the failed check immediately. After a final acceptance failure or a timeout, the writer releases the checkout when its termination and check quiescence are proved; inspect its edits before you build on them. A cancellation or an unproved termination keeps the checkout until explicit cleanup.
 
 Acceptance checks require `/usr/bin/python3`. Linux requires `libseccomp.so.2`. Pi installs an inherited kernel policy before starting the executable. Children must stay in the supervised process group. On macOS, checks can use fork and exec. Programs that require `posix_spawn` receive a permission error because its spawn attributes can create a separate group. For Node test files on macOS, use `node --test --test-isolation=none` on Node versions that provide this option.
 
@@ -98,7 +98,7 @@ Set `"dryRun": true` to preview Role, model, resources, access, and continuation
 
 Read requests skip checkout admission and return plain text. Parallel `tasks` run concurrently up to `maxSubagents`; chains stay ordered. The extension does not enforce `read`. Results stay in request order.
 
-Direct mode uses a native Pi child in every terminal. Before a write starts, Main saves its session and process lease identity in the admission journal. Checkout writers run alone within their request. Ready readers in a named dependency graph can run together. Release requires the observed child exit and two empty scans of the original lease. A definite final acceptance failure can release admission after termination proof. A writer that ends its turn and reports `blocked` releases admission after the same proof, and later writers in its request do not start. Other rejected writes require explicit cleanup. A write request whose Role has only read tools, and no extensions or MCP servers, is refused before admission. Checkout admission blocks every Main tool except read-only tools, whatever path or project the tool input names, because Main tools run from the session checkout. After a restart, `/subagent` provides journal recovery.
+Direct mode uses a native Pi child in every terminal. Before a write starts, Main saves its session and process lease identity in the admission journal. Checkout writers run alone within their request. Ready readers in a named dependency graph can run together. Release requires the observed child exit and two empty scans of the original lease. Every writer that ends without cancellation releases admission after the same proof, whether it succeeded, failed, reported `blocked`, or failed its acceptance checks. A failure or `blocked` report stops later writers in its request. A cancelled request or an unproved termination requires explicit cleanup. A write request whose Role has only read tools, and no extensions or MCP servers, is refused before admission. Checkout admission blocks every Main tool except read-only tools, whatever path or project the tool input names, because Main tools run from the session checkout. After a restart, `/subagent` provides journal recovery.
 
 Native workers save a private Pi session and process lease. To continue a native worker, Main must have observed its process exit in this Pi process. The Role, checkout and last saved turn must match. Two lease scans must be empty. An interrupted turn can resume after these checks. Continuation after a Pi restart is unavailable. Use `{"mode":"cancel","id":"<exact workflow ID>"}` to stop locally owned work on the current branch. The `/subagent` menu also provides Close. Cancellation does not prove that detached descendants stopped.
 
@@ -126,7 +126,7 @@ Close is not available for an unverified allocation. Admission stays held until 
 
 A Close that starts while a worker is active keeps its branch, session, and epoch guards until the cancellation settles. Stale dialogs cannot close panes or release admission.
 
-Tasks in a write request must return one JSON completion object, such as `{"outcome":"succeeded","answer":"Scoped commit completed."}`. `outcome` must be `succeeded`, `failed`, or `blocked`, and `answer` must be non-empty. A normal final Pi turn is not sufficient. Failure, blocked work, plain text, or a malformed completion stops later dispatch.
+Tasks in a write request must return one JSON completion object, such as `{"outcome":"succeeded","answer":"Scoped commit completed."}`. `outcome` must be `succeeded`, `failed`, or `blocked`, and `answer` must be non-empty. Pi also accepts the object as the last part of the answer, after prose or inside a code fence. A normal final Pi turn without the object is not sufficient. Failure, blocked work, plain text, or a malformed completion stops later dispatch.
 
 But admission depends on proved termination, not on the reported outcome. Success is the explicit report of the worker. It is not an independent validation of its changes.
 
@@ -148,19 +148,35 @@ A direct request can set `"isolation": "worktree"`. The option applies to `singl
 
 Each writer in the request becomes a worktree writer. Before launch, the extension creates `<primary repository>/.worktrees/subagent-<name>-<hex>` on branch `pi-subagent/subagent-<name>-<hex>` from the `HEAD` of Main's checkout. It keeps `.worktrees/` out of Git status. The worker and its acceptance checks run in the worktree. A correction turn uses the same worktree. Readers keep Main's checkout.
 
-A worktree writer holds no checkout admission. Worktree writers, readers, and other worktree writers run together, up to `maxSubagents`. `dependsOn` order still applies. A writer that depends on another writer starts from that writer's branch, so it sees its commits. Such a writer can depend on one writer only. Cherry-pick the prerequisite branch first. Main and other direct writers can use the checkout while a worktree writer runs. `/subagent` can stop one worktree writer.
+A worktree writer holds no checkout admission. Worktree writers, readers, and other worktree writers run together, up to `maxSubagents`. `dependsOn` order still applies. A writer that depends on another writer starts from that writer's branch, so it sees its commits. Such a writer can depend on one writer only. Main and other direct writers can use the checkout while a worktree writer runs. `/subagent` can stop one worktree writer.
 
-The task packet tells the worker to commit all intended changes on its branch. It must not push, switch branch, or touch Main's checkout. Ignored files, such as `node_modules`, are absent from a new worktree. The worker installs them when its checks need them.
+The task packet tells the worker to commit its changes on its branch with Conventional Commit messages. It must not push, switch branch, or touch Main's checkout. Ignored files, such as `node_modules`, are absent from a new worktree. The worker installs them when its checks need them.
 
-After the termination proof and the acceptance checks, the writer succeeds only when its branch has at least one new commit and its worktree has no tracked or untracked changes. Ignored files can stay. Otherwise the task fails, and the failure names the worktree path and branch. The change report of a worktree writer compares its worktree, not Main's checkout. A successful result adds these lines and a `worktree` object in the details entry:
+After the termination proof and the acceptance checks, Pi commits any tracked or untracked changes that the worker left, as `chore(subagent): commit remaining work for <name>`. It never stages `.context/pi-harness`, where Pi extensions keep runtime state such as install logs. The writer then succeeds only when its branch has at least one new commit and its worktree is clean. Ignored files can stay. Otherwise the task fails, and the failure names the worktree path and branch. The change report of a worktree writer compares its worktree, not Main's checkout.
+
+After every task of the request ends, Pi integrates the succeeded writers in completion order, which puts each prerequisite before its dependent:
+
+1. It reserves Main's checkout through the shared checkout coordinator. The reservation blocks Main's write tools and waits up to 60 seconds for Main calls in progress.
+2. It refuses when Main's checkout has a detached `HEAD`, now has a different branch checked out, has staged changes, or has a merge, rebase, cherry-pick, revert, or sequencer operation in progress.
+3. For each branch, it runs `git cherry-pick --ff <baseCommit>..<branch>`. On success it runs `git worktree remove <path>` and `git branch -D <branch>`.
+4. On the first failure it stops. It runs `git cherry-pick --abort` when the cherry-pick applied a commit or stopped on a conflict, and `git cherry-pick --quit` when Git refused before it applied anything. That branch and every later branch stay for Main.
+
+Git refuses a cherry-pick that would overwrite unstaged local changes, so that work is kept. Staged changes skip integration, because an abort resets the index. Cancellation, a session change, or a checkout that stays busy skips integration. The `worktree.integration` object in the details entry records each outcome. An integrated writer reports one line:
+
+```text
+Integrated <n> commit(s) into Main's checkout; HEAD <short>. Worktree and branch removed.
+```
+
+A writer that is not integrated reports the reason and the manual commands:
 
 ```text
 Worktree: <path> · branch <branch> · <n> commit(s) on <base short>
+Not integrated: <reason>
 Integrate: git cherry-pick <baseCommit>..<branch>
 Clean up after integration: git worktree remove <path> && git branch -D <branch>
 ```
 
-Main integrates each branch itself. The extension never merges, cherry-picks, removes a worktree, or deletes a branch, after success or failure. The native session record and the recovery journal save the worktree path, branch, and base commit before the worker starts. After a restart, Pi never dispatches a workflow with a worktree writer again. A failure to create the worktree fails only that task.
+The extension never pushes, and it never removes a failed or unintegrated worktree. The native session record and the recovery journal save the worktree path, branch, and base commit before the worker starts. After a restart, Pi never dispatches a workflow with a worktree writer again. A failure to create the worktree fails only that task.
 
 ### Reload and session changes
 
