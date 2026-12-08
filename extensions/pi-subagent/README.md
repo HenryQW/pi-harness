@@ -44,7 +44,9 @@ A writer can correct one failed check if the workflow has corrections left. Set 
 
 Set `isolation` to `"worktree"` to run two or more independent writers in parallel. Each writer works in its own Git worktree on its own branch, created from your `HEAD`. A worktree writer holds no checkout admission, so you can keep working in your checkout. A writer that depends on one other writer through `dependsOn` starts from that writer's branch.
 
-Pi commits any changes that a writer leaves uncommitted. The task fails only if the branch has no new commit. When all tasks end, Pi cherry-picks each succeeded branch into your checkout, then removes its worktree and branch. It holds your checkout briefly, so your own write tools wait. A conflict, staged changes, a detached or switched branch, or a Git operation in progress stops integration. That branch keeps its worktree, and the result gives the `git cherry-pick` command. Ignored files such as `node_modules` are not in a new worktree.
+Pi commits any changes that a writer leaves uncommitted. The task fails only if the branch has no new commit. When all tasks end, Pi cherry-picks each succeeded branch into your checkout, then removes its worktree and branch. It holds your checkout briefly, so your own write tools wait.
+
+A conflict, staged changes, a detached or switched branch, or a Git operation in progress stops integration. That branch keeps its worktree, and the result gives the `git cherry-pick` command. Ignored files such as `node_modules` are not in a new worktree.
 
 ```json
 {
