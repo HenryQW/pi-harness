@@ -886,6 +886,8 @@ export default function pullRequestExtension(
 	pi.registerTool({
 		name: "git_conflict",
 		label: "Resolve Git Conflicts",
+		// Conflicts are rare; codemode lists the tool by name instead of declaring it in every request.
+		exposure: "codemode",
 		description: "Resolve Git conflict marker blocks without manual marker edits. list: unmerged paths (at most 100, or one given path) with numbered blocks, ids, and line ranges; a path without blocks needs a whole-file decision. show: one block's ours, base, and theirs sides. resolve: replace blocks of one file with @ours, @theirs, @both (ours then theirs), or @base (diff3/zdiff3 markers only); pass several resolutions in one call. Each resolution needs the block number and id from the latest list or resolve result; a changed block fails without writing. Block numbers change after a resolve, so use the returned remaining blocks. Never stages files.",
 		parameters: flatRoot(ConflictActions),
 		async execute(_toolCallId, raw, signal, _onUpdate, ctx) {

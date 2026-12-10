@@ -4,7 +4,7 @@ Approve 1Password requests on the Mac in front of you while Pi runs on another c
 
 ## Install
 
-Requires Pi 1.8.0 or later in the 1.x series.
+Requires Pi 1.9.0 or later in the 1.x series, with `codemode` active.
 
 ```bash
 pi install npm:@henryqw/pi-1password
@@ -32,6 +32,8 @@ For remote approval, run `/1password` and select the Approval Mac in each Pi pro
 | `onepassword_actions` | Pi tool | Discover the names of action grants on the selected remote Mac. |
 | `onepassword_action` | Pi tool | Run a previously authorized named action on the selected remote Mac. Return its status. |
 | `op` | Pi skill | Select an account and handle 1Password data safely. |
+
+The three tools use `codemode` exposure in the `onepassword` namespace. Pi names them in the `codemode` section of its system prompt and does not declare them in each request. A script calls them through `tools`; `onepassword_list` resolves to `{ piHost, approvalMac, rows }` and `onepassword_actions` to `{ approvalMac, actions }`. Pi activates `codemode` when an MCP server with `codemode` exposure connects; otherwise add `"defaultTools": ["+codemode"]` to Pi settings.
 
 Status does not discover action names or request account approval. Ask Pi which actions are available to discover grant names separately. Discovery also needs no 1Password approval. A missing grant file gives an empty action inventory and does not prevent lists.
 

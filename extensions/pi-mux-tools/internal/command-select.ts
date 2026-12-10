@@ -1,5 +1,5 @@
 import { DynamicBorder, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { decodePrintableKey, getSelectPageIndex, Input, matchesKey, SelectList, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { decodePrintableKey, fuzzyFilter, getSelectPageIndex, Input, matchesKey, SelectList, Text, truncateToWidth } from "@earendil-works/pi-tui";
 
 /** Native selector rows shown at one time. */
 const maxVisible = 10;
@@ -25,8 +25,7 @@ export async function selectCommandOutput(ctx: ExtensionContext, title: string, 
 		let filtered = items, renderedItems = items;
 		let list: SelectList | undefined, capacity = 0, index = 0, renderedIndex = 0, renderedRows = 0, renderedColumns = 0, fits = false;
 		const filter = () => {
-			const query = input.getValue().toLowerCase();
-			filtered = items.filter(item => item.search.toLowerCase().includes(query));
+			filtered = fuzzyFilter(items, input.getValue(), item => item.search);
 			index = 0;
 			list = undefined;
 		};

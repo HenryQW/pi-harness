@@ -19,6 +19,8 @@ description: Use 1Password through pi-1password, or use native op to select acco
 
 ## Read
 
+The Pi tools are in the `onepassword` codemode namespace. Call them from a `codemode` script, for example `await tools.onepassword_list({ operation: "vaults" })`.
+
 | Need | Operation |
 | --- | --- |
 | Vault inventory in Pi | Call `onepassword_list` with `operation: "vaults"`. |

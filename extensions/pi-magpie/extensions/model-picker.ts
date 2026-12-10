@@ -1,24 +1,28 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { SelectList, Text } from "@earendil-works/pi-tui";
+import { fuzzyFilter, SelectList, Text } from "@earendil-works/pi-tui";
 import { type GroupOff, offText } from "./groups.ts";
+
+/** Moves a group that is off below similar matches; a clearly better match still comes first. */
+const OFF_PENALTY = 50;
 
 export default function modelPicker(pi: ExtensionAPI, groupOff: (id: string) => GroupOff | undefined = () => undefined) {
 	pi.registerCommand("magpie-model", {
 		description: "Select a Magpie model by its short name",
 		handler: async (args, ctx) => {
 			if (!ctx.hasUI) return;
-			const query = args.trim().toLowerCase();
+			const query = args.trim();
 			await ctx.modelRegistry.refresh({ providers: ["magpie"], allowNetwork: false });
 			const configError = ctx.modelRegistry.getError();
 			if (configError) ctx.ui.notify(configError, "warning");
 			const models = ctx.modelRegistry.getAvailable().filter((model) => model.provider === "magpie");
 			const shortId = (id: string) => id.replace(/^vps\//, "");
-			const items = models.filter((model) => `${model.provider}/${model.id} ${model.name}`.toLowerCase().includes(query)).map((model) => {
+			const all = models.map((model) => {
 				const id = shortId(model.id);
 				const label = models.some((other) => other.id !== model.id && other.id === id) ? model.id : id;
 				const state = groupOff(model.id);
 				return { value: model.id, label: `${label} [magpie]${state ? ` · ${offText(state, Date.now())}` : ""}`, model, state };
 			});
+			const items = query ? fuzzyFilter(all, query, ({ model }) => `${model.provider}/${model.id} ${model.name}`, ({ state }) => state ? OFF_PENALTY : 0) : all;
 			if (!items.length) {
 				ctx.ui.notify("No Magpie models match. Use /model to see all providers.", "warning");
 				return;

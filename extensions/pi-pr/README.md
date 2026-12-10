@@ -8,7 +8,7 @@ See the current-branch pull request in the Pi footer. Run `/pr` to select its ne
 pi install npm:@henryqw/pi-pr
 ```
 
-Requires Pi 1.8.0 or later and an authenticated GitHub.com or GitHub Enterprise checkout. Run `gh auth login`, then check with `gh auth status`. For Enterprise, use `gh auth login --hostname <host>`.
+Requires Pi 1.9.0 or later and an authenticated GitHub.com or GitHub Enterprise checkout. Run `gh auth login`, then check with `gh auth status`. For Enterprise, use `gh auth login --hostname <host>`.
 
 CI repair requires `gh api --help` to list `--allow-escape-sequences`. Upgrade `gh` if that flag is missing.
 
@@ -114,6 +114,8 @@ The helper retains backups of tracked, untracked, and colliding ignored files. R
 ### Conflict blocks
 
 The `git_conflict` tool resolves Git conflict markers without manual marker edits. Use it for merge, rebase, or stash conflicts. The `update-from-main` and `pi-pr-update-branch` skills use it. A `resolve` call holds the pi-pr worktree lock and replaces the file in one atomic step. When a `.gitattributes` file differs from `HEAD` or is untracked, the tool requires Git 2.40 or newer.
+
+The tool uses `codemode` exposure. Pi names it in the `codemode` section of its system prompt and does not declare it in each request. A `codemode` script calls it. Without active `codemode`, the tool is unavailable.
 
 | Tool call | Result |
 | --- | --- |
