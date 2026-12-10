@@ -77,9 +77,14 @@ schema builder, remains supported within that contract.
 - `direct`: active tools are declared and callable.
 - `model-only`: active tools are declared but cannot be called by other tools;
   use for orchestration or user interaction when appropriate.
-- `codemode`: registered tools are callable and listed by codemode, without
-  direct declarations unless explicitly activated.
-- `deferred`: callable but not listed by codemode; tool search can activate it.
+- `codemode`: registered tools are callable and named in the `codemode` system
+  prompt section, without direct declarations unless explicitly activated.
+  Scripts get signatures with `api()`. Prefer it for rarely used tools that
+  scripts can call; it needs active `codemode`.
+- `deferred`: callable; the `codemode` section lists only its `namespace`, and
+  tool search can activate it.
+- `namespace: { name, aliases?, description?, instructions? }` groups tools in
+  one section line; `api(name)` returns `instructions`.
 - `hidden`: unreachable; re-register with this exposure to withdraw a tool.
 
 Direct/model-only registration activates the tool unless `defaultActive: false`;

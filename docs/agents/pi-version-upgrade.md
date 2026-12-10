@@ -2,7 +2,7 @@
 
 Audit every published `@earendil-works/pi-*` release, including patches and versions already accepted by peer ranges. Pi patches can add features and breaking changes.
 
-The last audited version is `1.8.0`. Set `BASE` to that version and `TARGET` to the release under review. Record both, the `origin/main` SHA, decisions, and validation status in `.context/progress.md`.
+The last audited version is `1.9.0`. Set `BASE` to that version and `TARGET` to the release under review. Record both, the `origin/main` SHA, decisions, and validation status in `.context/progress.md`.
 
 ## 1. Inspect published artifacts
 
