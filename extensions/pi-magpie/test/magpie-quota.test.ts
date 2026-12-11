@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -20,13 +21,15 @@ const claude = { provider: "claude", name: "Claude", kind: "subscription", user:
 	{ name: "7 days", remaining: 15 }, { name: "Usage credits", used: 100, remaining: 0, amount: 50.05, limit: 50, unit: "SGD" },
 ] };
 
-function harness(exec?: (...args: any[]) => any) {
+// Each harness gets its own agent directory unless a test shares one to model a reload.
+function harness(exec?: (...args: any[]) => any, agentDir = mkdtempSync(join(tmpdir(), "pi-magpie-"))) {
+	process.env.PI_CODING_AGENT_DIR = agentDir;
 	const events = new Map<string, Function>();
 	let command!: (args: string, ctx: ExtensionContext) => Promise<void>;
 	const statuses: (string | undefined)[] = [], models: (string | undefined)[] = [], notices: string[] = [];
 	const ctx = { hasUI: true, model: { provider: "magpie", id: "auto/main", baseUrl: "http://127.0.0.1:3425/v1" }, sessionManager: { getSessionId: () => "pi-session" }, ui: { setStatus: (key: string, value?: string) => { assert.ok(key === "magpie-quota" || key === "magpie-model"); (key === "magpie-quota" ? statuses : models).push(value); }, notify: (value: string) => notices.push(value) } } as unknown as ExtensionContext;
 	extension({ on: (name: string, handler: Function) => events.set(name, handler), registerCommand: (name: string, options: { handler: typeof command }) => { if (name === "magpie-quota") command = options.handler; }, exec: exec ?? (async () => ({ code: 0, stdout: JSON.stringify({ running: true, url: "http://127.0.0.1:3425" }) })) } as unknown as ExtensionAPI);
-	return { events, command: (args: string) => command(args, ctx), ctx, statuses, models, notices };
+	return { events, command: (args: string) => command(args, ctx), ctx, statuses, models, notices, agentDir };
 }
 const route = { id: 123, asked: "auto/main", model: "codex/gpt", served: "gpt-v2", tries: [{ model: "other/model", fail: "secret" }, { model: "codex/gpt" }], done: true, status: 200 };
 
@@ -113,16 +116,16 @@ test("shows only the confirmed group member's quota", () => {
 	const remoteRoute = { ...servedOne, model: "vps/group/gpt-6.2-sol", served: "gpt-6.2-sol", account: undefined };
 	assert.deepEqual(footer(cards, false, now, "vps/group/gpt-6.2-sol", remoteRoute), {
 		model: "gpt-6.2-sol group → vps/gpt-6.2-sol · account unavailable",
-		quota: "Magpie: quota unavailable",
+		quota: "Magpie: quota unavailable · low: codex / one 5h 12%",
 	});
-	assert.equal(footer(cards, false, now, "group/main", { ...servedOne, status: 500 }).quota, "Magpie: quota unavailable");
+	assert.equal(footer(cards, false, now, "group/main", { ...servedOne, status: 500 }).quota, "Magpie: quota unavailable · low: codex / one 5h 12%");
 });
 
 test("does not associate an ambiguous account with a quota card", () => {
 	const cards = parseCards(JSON.stringify([payload[0], { ...payload[0], name: "another" }]));
 	const current = { id: 1, asked: "codex/gpt", model: "codex/gpt", served: "", tries: [], done: true, status: 200, started: 0, duration: 0, account: "one" };
 	assert.match(footer(cards, false, now, "group/main", current).model, /account unavailable/);
-	assert.equal(footer(cards, false, now, "group/main", current).quota, "Magpie: quota unavailable");
+	assert.equal(footer(cards, false, now, "group/main", current).quota, "Magpie: quota unavailable · low: codex / one 5h 12%");
 	assert.deepEqual(footer([], true, now, "vps/group/gpt-6.2-sol"), { quota: "Magpie: quota unavailable", model: "gpt-6.2-sol group · route unavailable" });
 });
 
@@ -306,7 +309,8 @@ test("serializes manual refreshes and marks readings stale on time", async (t) =
 	assert.match(h.statuses.at(-1)!, /stale/);
 	const pending = [h.command("refresh"), h.command("refresh")];
 	assert.equal(complete.length, 1);
-	complete[0]({ code: 0, stdout: JSON.stringify(payload) }); await tick();
+	complete[0]({ code: 0, stdout: JSON.stringify(payload) });
+	for (let i = 0; i < 50 && complete.length < 2; i++) await tick();
 	assert.equal(complete.length, 2);
 	complete[1]({ code: 0, stdout: JSON.stringify(payload) }); await Promise.all(pending);
 	h.events.get("session_shutdown")!({}, h.ctx);
@@ -331,6 +335,59 @@ test("warns once for each fresh low window and warns again after recovery", asyn
 	reading = 30; await h.command("refresh"); reading = 20; await h.command("refresh");
 	assert.equal(h.notices.filter((notice) => notice.includes("has 20% remaining")).length, 2);
 	h.events.get("session_shutdown")!({}, h.ctx);
+});
+
+async function lowWarnings(t: any, card: () => unknown[], steps: (() => void)[], agentDir?: string) {
+	t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+		const url = new URL(String(input));
+		if (url.pathname.endsWith("quotas")) return Response.json({ data: card() });
+		if (url.pathname.endsWith("route")) return Response.json({ session: sessionKey("pi-session"), route: null });
+		return Response.json({ total: 0, rows: [] });
+	});
+	const h = harness(async (_: string, args: string[]) => ({ code: 0, stdout: JSON.stringify(args[0] === "status" ? { running: true, url: "http://127.0.0.1:3425" } : card()) }), agentDir);
+	h.events.get("session_start")!({}, h.ctx); await h.command("");
+	for (const step of steps) { step(); await h.command("refresh"); }
+	h.events.get("session_shutdown")!({}, h.ctx);
+	return h.notices.filter((notice) => notice.includes("% remaining."));
+}
+
+test("does not warn again when a low reading moves between 24 and 25 percent", async (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now });
+	let reading = 24;
+	const card = () => [{ ...payload[0], readAt: "2026-01-01T11:59:00Z", windows: [{ name: "5h", remaining: reading, resetsAt: "2026-01-01T13:00:00Z" }] }];
+	assert.equal((await lowWarnings(t, card, [() => { reading = 25; }, () => { reading = 24; }])).length, 1);
+});
+
+test("warns once for an account that has a local and a relayed card", async (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now });
+	const window = { name: "5 hours", remaining: 24, resetsAt: "2026-01-01T13:00:00Z" };
+	const card = () => [
+		{ provider: "vps/claude", name: "Claude Code · VPS", kind: "subscription", user: "one", alias: "1", from: "VPS", readAt: "2026-01-01T11:59:00Z", windows: [window] },
+		{ provider: "claude", name: "Claude Code", kind: "subscription", user: "one", readAt: "2026-01-01T11:59:00Z", windows: [window] },
+	];
+	assert.equal((await lowWarnings(t, card, [])).length, 1);
+});
+
+test("remembers a warning across reloads and other Pi windows until the window resets", async (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now });
+	let resetsAt = "2026-01-01T13:00:00Z";
+	const card = () => [{ ...payload[0], readAt: "2026-01-01T11:59:00Z", windows: [{ name: "5h", remaining: 20, resetsAt }] }];
+	const agentDir = await mkdtemp(join(tmpdir(), "pi-magpie-"));
+	t.after(() => rm(agentDir, { recursive: true, force: true }));
+	assert.equal((await lowWarnings(t, card, [], agentDir)).length, 1);
+	assert.equal((await lowWarnings(t, card, [], agentDir)).length, 0);
+	assert.deepEqual(Object.values(JSON.parse(await readFile(join(agentDir, "config", "pi-magpie", "low-quota.json"), "utf8"))), [Date.parse(resetsAt)]);
+	resetsAt = "2026-01-01T17:00:00Z";
+	t.mock.timers.setTime(Date.parse("2026-01-01T13:30:00Z"));
+	const later = await lowWarnings(t, () => [{ ...card()[0], readAt: "2026-01-01T13:29:00Z" }], [], agentDir);
+	assert.equal(later.length, 1);
+});
+
+test("shows another account's low window in the footer", () => {
+	const other = { ...payload[0], user: "two", alias: "2", error: undefined, windows: [{ name: "week", remaining: 13, resetsAt: "2026-01-01T20:00:00Z" }, { name: "5h", remaining: 24, resetsAt: "2026-01-01T13:00:00Z" }] };
+	const cards = parseCards(JSON.stringify([payload[0], other]));
+	assert.match(footer(cards, false, now, "group/main", servedOne).quota, /codex \/ one · 5h 12% remaining · resets ~1h · low: codex \/ 2 week 13% \+1$/);
+	assert.doesNotMatch(footer(cards, true, now, "group/main", servedOne).quota, /low:/);
 });
 
 test("does not match accounts that differ after the display limit", async (t) => {
