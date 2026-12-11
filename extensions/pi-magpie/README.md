@@ -22,7 +22,11 @@ The footer shows `route unavailable` when it cannot match a route to the session
 
 Claude usage credits are an extra-usage spending cap. `/magpie-quota` shows the amount used and the limit when Magpie provides them. Credits do not change the footer quota or cause low quota warnings.
 
-The extension warns once when a fresh quota window falls below 25 percent. One warning includes all newly low windows on a card. Each window can cause a new warning after a fresh reading rises to 25 percent or more. Stale and unknown readings do not cause warnings. Email addresses keep the domain visible and mask the account name. A narrow terminal can truncate the status; use `/magpie-quota` for the full route, account, and all quota windows.
+The extension warns once when a fresh quota window falls below 25 percent. One warning includes all newly low windows of an account. Magpie can report one account as a local card and a relayed card, such as `claude` and `vps/claude`; the account warns once. A window warns again only after its reset time, or after a fresh reading rises to 30 percent or more. Stale and unknown readings do not cause warnings.
+
+The extension keeps the warned windows in `~/.pi/agent/config/pi-magpie/low-quota.json`. A reload, a new session, or another Pi window reads this file and does not warn again. Two Pi windows that read the same low window at the same time can both warn.
+
+If another account has a window below 25 percent, the footer quota adds `low:` with its lowest window. A `+N` suffix counts the other low windows. Email addresses keep the domain visible and mask the account name. A narrow terminal can truncate the status; use `/magpie-quota` for the full route, account, and all quota windows.
 
 | Surface | Type | Purpose |
 | --- | --- | --- |

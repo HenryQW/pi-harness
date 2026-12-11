@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { dirname, join } from "node:path";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type GroupOff, type Groups, isGroup, off, offText, record, resetTime } from "./groups.ts";
 import modelPicker from "./model-picker.ts";
 
@@ -12,6 +12,8 @@ export const sessionKey = (session: string) => `${session}-${instanceId}`;
 const INTERVAL = 5 * 60_000;
 const STALE_AFTER = 10 * 60_000;
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
+const WARN_BELOW = 25, REARM_AT = 30;
+const NO_RESET_HOLD = 24 * 60 * 60_000;
 
 type Window = { name: string; remaining?: number; display?: string; text?: boolean; unlimited?: boolean; balance?: number; amount?: number; limit?: number; unit?: string; resetsAt?: string };
 type Card = { provider: string; name: string; kind: string; user?: string; alias?: string; from?: string; plan?: string; windows: Window[]; balance?: string; readAt?: string; error?: string };
@@ -63,6 +65,27 @@ function stale(card: Card, now: number): boolean {
 function extraUsage(card: Card, w: Window): boolean {
 	return card.provider.split("/").at(-1) === "claude" && w.name === "Usage credits";
 }
+function percentWindow(card: Card, w: Window, now: number): boolean {
+	const reset = Date.parse(w.resetsAt || "");
+	return !extraUsage(card, w) && !w.text && !w.unlimited && w.balance === undefined && w.remaining !== undefined && !(Number.isFinite(reset) && reset <= now);
+}
+// One account can arrive as a local and a relayed card, such as `claude` and `vps/claude`.
+function accountKey(card: Card): string[] {
+	return [card.provider.split("/").at(-1)!, card.user || card.alias || card.name];
+}
+function lowWindows(cards: Card[], now: number, skip?: Card): { card: Card; w: Window }[] {
+	const skipped = skip && JSON.stringify(accountKey(skip));
+	return cards.filter((card) => !card.error && !stale(card, now) && JSON.stringify(accountKey(card)) !== skipped)
+		.flatMap((card) => card.windows.filter((w) => percentWindow(card, w, now) && w.remaining! < WARN_BELOW).map((w) => ({ card, w })));
+}
+// The footer's own account already shows its lowest window, so this names the lowest window of another account.
+function lowElsewhere(cards: Card[], now: number, shown?: Card): string {
+	const low = lowWindows(cards, now, shown).sort((a, b) => a.w.remaining! - b.w.remaining!);
+	const keys = new Set(low.map(({ card, w }) => JSON.stringify([...accountKey(card), w.name])));
+	if (!low.length) return "";
+	const { card, w } = low[0];
+	return ` · low: ${accountKey(card)[0]} / ${card.alias || card.user || card.name} ${w.name} ${w.remaining}%${keys.size > 1 ? ` +${keys.size - 1}` : ""}`;
+}
 function windowValue(card: Card, w: Window): string {
 	if (extraUsage(card, w)) return w.amount !== undefined && w.limit !== undefined ? `${w.amount} / ${w.limit}${w.unit ? ` ${w.unit}` : ""} used` : "unknown";
 	if (w.unlimited) return "unlimited";
@@ -102,14 +125,15 @@ export function footer(cards: Card[], failed: boolean, now = Date.now(), selecte
 	const served = route?.served ? (route.served.startsWith(`${routedProvider}/`) ? route.served : `${routedProvider}/${route.served}`) : route?.model;
 	const state = groupOff ? `group out of quota, ${offText(groupOff, now)}` : !route ? "route unavailable" : !route.done ? "routing" : route.status < 200 || route.status >= 300 ? "route failed" : !card ? "account unavailable" : "";
 	const model = `${name}${served ? ` → ${served}` : ""}${route && route.tries.length > 1 ? ` fallback(${route.tries.length - 1})` : ""}${state ? ` · ${state}` : ""}`;
-	if (!card) return { quota: "Magpie: quota unavailable", model: maskEmails(model) };
+	const low = failed ? "" : lowElsewhere(cards, now, card);
+	if (!card) return { quota: maskEmails(`Magpie: quota unavailable${low}`), model: maskEmails(model) };
 	const windows = card.windows.filter((w) => !extraUsage(card, w) && !w.text && !w.unlimited && w.balance === undefined && w.remaining !== undefined);
 	const w = windows.reduce<Window | undefined>((lowest, value) => !lowest || value.remaining! < lowest.remaining! ? value : lowest, undefined);
 	const reset = Date.parse(w?.resetsAt || "");
 	const old = failed || stale(card, now) || (Number.isFinite(reset) && reset <= now);
 	const account = `${card.provider} / ${card.alias || card.user || card.name}`;
 	const quota = card.error || !w ? "quota unavailable" : `${w.name} ${w.remaining}% remaining · resets ${resetTime(reset, now)}`;
-	return { quota: maskEmails(`${account} · ${quota}${old ? " · stale" : ""}`), model: maskEmails(model) };
+	return { quota: maskEmails(`${account} · ${quota}${old ? " · stale" : ""}${low}`), model: maskEmails(model) };
 }
 
 function successful(route: Route): boolean {
@@ -199,6 +223,22 @@ async function probe(ctx: ExtensionContext, model: Model, signal: AbortSignal): 
 	return { status: response.status, headers: response.headers };
 }
 
+const warnedFile = () => join(getAgentDir(), "config", "pi-magpie", "low-quota.json");
+
+async function readWarned(now: number): Promise<Map<string, number>> {
+	try {
+		const data: unknown = JSON.parse(await readFile(warnedFile(), "utf8"));
+		return new Map(Object.entries(data && typeof data === "object" ? data : {}).filter((entry): entry is [string, number] => typeof entry[1] === "number" && entry[1] > now));
+	} catch { return new Map(); /* A missing or damaged file means no warning was recorded. */ }
+}
+
+async function writeWarned(warned: Map<string, number>): Promise<void> {
+	const file = warnedFile(), temp = `${file}.${process.pid}.tmp`;
+	await mkdir(dirname(file), { recursive: true });
+	await writeFile(temp, JSON.stringify(Object.fromEntries(warned)), { mode: 0o600 });
+	await rename(temp, file);
+}
+
 export default function (pi: ExtensionAPI) {
 	const groups: Groups = new Map();
 	let cards: Card[] = [], failed = false, controller: AbortController | undefined;
@@ -207,23 +247,34 @@ export default function (pi: ExtensionAPI) {
 	let gateway: string | undefined, gatewayHeaders: HeadersInit | undefined, route: Route | undefined;
 	let routeVersion = 0, routeController: AbortController | undefined, routeTimer: ReturnType<typeof setTimeout> | undefined;
 	let requestPending = false;
-	const lowWindows = new Set<string>();
-	function alertLow(ctx: ExtensionContext, next: Card[]) {
+	// Account window → the time its warning expires. Other Pi windows and later sessions read the same file.
+	const warned = new Map<string, number>();
+	async function alertLow(ctx: ExtensionContext, next: Card[]) {
 		const now = Date.now();
+		for (const [key, until] of await readWarned(now)) warned.set(key, until);
+		let changed = false;
+		for (const [key, until] of warned) if (until <= now) changed = warned.delete(key);
+		const notices = new Map<string, { card: Card; parts: string[] }>();
 		for (const card of next) {
 			if (card.error || stale(card, now)) continue;
-			const warnings: string[] = [];
 			for (const w of card.windows) {
+				if (!percentWindow(card, w, now)) continue;
+				const key = JSON.stringify([...accountKey(card), w.name]);
+				if (w.remaining! >= REARM_AT) { changed = warned.delete(key) || changed; continue; }
+				if (w.remaining! >= WARN_BELOW || warned.has(key)) continue;
 				const reset = Date.parse(w.resetsAt || "");
-				if (extraUsage(card, w) || w.text || w.unlimited || w.balance !== undefined || w.remaining === undefined || (Number.isFinite(reset) && reset <= now)) continue;
-				const key = JSON.stringify([card.provider, card.user, card.alias, card.from, card.name, w.name]);
-				if (w.remaining < 25) {
-					if (!lowWindows.has(key)) warnings.push(`${w.name} has ${w.remaining}% remaining`);
-					lowWindows.add(key);
-				} else lowWindows.delete(key);
+				warned.set(key, Number.isFinite(reset) ? reset : now + NO_RESET_HOLD);
+				changed = true;
+				const account = JSON.stringify(accountKey(card));
+				const notice = notices.get(account) ?? { card, parts: [] };
+				notice.parts.push(`${w.name} has ${w.remaining}% remaining`);
+				notices.set(account, notice);
 			}
-			if (warnings.length) ctx.ui.notify(maskEmails(`Magpie ${label(card)}: ${warnings.join("; ")}.`), "warning");
 		}
+		// The in-memory record still stops repeats in this session when the file cannot be written.
+		if (changed) await writeWarned(warned).catch(() => undefined);
+		if (!active) return;
+		for (const { card, parts } of notices.values()) ctx.ui.notify(maskEmails(`Magpie ${label(card)}: ${parts.join("; ")}.`), "warning");
 	}
 	function paint(ctx: ExtensionContext) {
 		if (staleTimer) clearTimeout(staleTimer);
@@ -278,7 +329,7 @@ export default function (pi: ExtensionAPI) {
 					output = JSON.stringify((await response.json()).data);
 				}
 				const next = parseCards(output);
-				if (!current.signal.aborted && active) { cards = next; failed = false; alertLow(ctx, next); if (!force) void updateRoute(ctx); }
+				if (!current.signal.aborted && active) { cards = next; failed = false; if (!force) void updateRoute(ctx); await alertLow(ctx, next); }
 			} catch {
 				if (!current.signal.aborted && active) { failed = true; if (!force) { gateway = undefined; gatewayHeaders = undefined; route = undefined; ++routeVersion; } }
 			} finally {
