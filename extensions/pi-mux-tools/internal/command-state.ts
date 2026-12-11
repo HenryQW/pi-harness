@@ -4,7 +4,8 @@ import { lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { HerdrRequestError, withWorktreeLock } from "@henryqw/pi-mux";
+// The standalone runner loads this module outside the Pi loader, so it imports only the Pi-free subpath.
+import { HerdrRequestError, withWorktreeLock } from "@henryqw/pi-mux/herdr";
 
 export const COMMAND_STATES = ["starting", "running", "cancelling", "succeeded", "failed", "cancelled", "timeout", "output_limit", "unknown"] as const;
 export type CommandState = typeof COMMAND_STATES[number];

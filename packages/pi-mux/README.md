@@ -35,6 +35,8 @@ if (resolveMultiplexer().mode === "rex") {
 }
 ```
 
+The `@henryqw/pi-mux/herdr` subpath exports the Herdr client, socket requests, checkout admission and path locks without the Rex mode configuration. Import it from a standalone Node process that runs outside the Pi loader, because the root export loads `@henryqw/pi-config-store`, which needs the Pi peer `@earendil-works/pi-coding-agent`.
+
 For a ready-to-use Pi workflow, see [`@henryqw/pi-mux-tools`](https://pi.henry.wang/extensions/pi-mux-tools).
 
 ## Herdr API
