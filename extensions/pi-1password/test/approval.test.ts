@@ -4,6 +4,7 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { Value } from "typebox/value";
 import onePassword from "../extensions/1password.ts";
 import { metadata, opArgs } from "../src/bridge.mjs";
 import { NativeTerminal } from "../src/native.ts";
@@ -48,6 +49,13 @@ test("lists locally by default and honors explicit remote selection", async (t) 
 		notify: (message: string) => notices.push(message),
 	} } as unknown as ExtensionCommandContext & ExtensionToolContext;
 	const call = (tool: string, input: Record<string, unknown>) => tools.get(tool)!.execute("test", input, undefined, undefined, ctx);
+	// Codemode scripts receive structuredContent, so it must match the declared output schema.
+	const scripted = async (tool: string, input: Record<string, unknown>) => {
+		const result = await call(tool, input);
+		assert.ok(Value.Check(tools.get(tool)!.outputSchema!, result.structuredContent), tool);
+		assert.deepEqual(JSON.parse((result.content[0] as { text: string }).text), result.structuredContent);
+		return result.structuredContent;
+	};
 	for (const { parameters } of tools.values()) assert.ok("type" in parameters && parameters.type === "object");
 	await assert.rejects(call("onepassword_list", { operation: "vaults" }), /Select an approval Mac/);
 	localAvailable = true;
@@ -64,7 +72,11 @@ test("lists locally by default and honors explicit remote selection", async (t) 
 	await command.handler("status", ctx);
 	assert.equal(run.mock.callCount(), 0);
 	response = JSON.stringify({ actions: ["check-service"] });
-	assert.match(JSON.stringify(await call("onepassword_actions", {})), /check-service/);
+	assert.deepEqual(await scripted("onepassword_actions", {}), { approvalMac: profile.label, actions: ["check-service"] });
+	response = JSON.stringify({ result: [{ id: "i1", title: "Login", category: "LOGIN", vault: { id: "v1", name: "Work" }, fields: "private" }] });
+	assert.deepEqual((await scripted("onepassword_list", { operation: "items" }) as { rows: unknown }).rows, [
+		{ id: "i1", title: "Login", category: "LOGIN", vault: { id: "v1", name: "Work" } },
+	]);
 	response = JSON.stringify({ result: [{ id: "v1", name: "Work" }] });
 	assert.match(JSON.stringify(await call("onepassword_list", { operation: "vaults" })), /Work/);
 	response = JSON.stringify({ completed: true });
@@ -79,7 +91,7 @@ test("lists locally by default and honors explicit remote selection", async (t) 
 	await assert.rejects(call("onepassword_actions", {}), { message: "The 1Password operation failed on the selected Mac." });
 	profile.enabled = false;
 	await assert.rejects(call("onepassword_list", { operation: "vaults" }), /route changed/);
-	assert.equal(run.mock.callCount(), 6);
+	assert.equal(run.mock.callCount(), 7);
 });
 
 test("requests cannot select a command, inject flags, or attach unsupported fields", () => {

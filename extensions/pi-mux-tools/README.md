@@ -66,7 +66,7 @@ Use `{"action":"list"}` to list jobs. Use `{"action":"status","id":"<job-id>"}` 
 
 In the interactive terminal, run `/commands` to inspect commands. The list opens in the editor area, below the conversation, and shows at most 10 rows. Each view leaves three rows free for the Pi footer. Commands that hold or can hold a checkout come first: unverified records, then `unknown`, then live commands. Finished commands follow, newest first. Each row shows the age of the command.
 
-Type in `Search` to filter commands and pruned receipts. Search ignores case and matches text within identifiers, status, command text, and checkout paths. Use Backspace to edit the search or Control+U to clear it.
+Type in `Search` to filter commands and pruned receipts. Search ignores case and matches identifiers, status, command text, and checkout paths. The typed letters must appear in order, not next to each other, and the best matches come first. Separate words with spaces to match each word. Use Backspace to edit the search or Control+U to clear it.
 
 Use the arrow keys or Page Up and Page Down to navigate matches. Press Tab to switch between search and configured list keys. Enter opens the selected command. Escape or Control+C closes the list without changes. If the terminal is too small, enlarge it to select a command.
 

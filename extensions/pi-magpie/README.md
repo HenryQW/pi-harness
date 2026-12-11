@@ -8,11 +8,13 @@ Select a Magpie model with `/magpie-model`. See its route and the serving accoun
 pi install npm:@henryqw/pi-magpie
 ```
 
-Requires Pi 1.8.0 or later. Keep the selected Magpie gateway running. For a local gateway, install Magpie and make `magpie` available on your path. For a remote gateway, configure its address and key in the Pi model registry.
+Requires Pi 1.9.0 or later. Keep the selected Magpie gateway running. For a local gateway, install Magpie and make `magpie` available on your path. For a remote gateway, configure its address and key in the Pi model registry.
 
 ## Use
 
-Run `/magpie-model` to list all available Magpie models. Add part of a model name or route to filter the list, for example `/magpie-model opus`. The picker can show `claude/opus-5.5 [magpie]` for the `vps/claude/opus-5.5` route. Pi uses the full route for requests and thinking level settings. Use `/model` to see all providers.
+Run `/magpie-model` to list all available Magpie models. Add part of a model name or route to filter the list, for example `/magpie-model opus`.
+
+The filter matches the typed letters in order, and the best matches come first. A group that is off appears below similar matches. The picker can show `claude/opus-5.5 [magpie]` for the `vps/claude/opus-5.5` route. Pi uses the full route for requests and thinking level settings. Use `/model` to see all providers.
 
 For a Magpie model, the footer shows the selected model or group and the last route. When the served account matches one subscription card, it shows that account's lowest remaining percentage and reset time. The percentage is the account's allowance, not a group total. With `pi-footer`, the quota appears above the route.
 

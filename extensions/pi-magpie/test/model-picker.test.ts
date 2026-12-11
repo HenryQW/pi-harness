@@ -7,10 +7,11 @@ const opus = { provider: "magpie", id: "vps/claude/opus-5.5", name: "Claude Opus
 const frontier = { provider: "magpie", id: "vps/group/frontier", name: "Frontier" };
 const otherProvider = { provider: "other", id: opus.id, name: opus.name };
 
-async function runPicker({ args = "", available = [opus, frontier, otherProvider], choice }: {
+async function runPicker({ args = "", available = [opus, frontier, otherProvider], choice, off = [] }: {
 	args?: string;
 	available?: (typeof opus)[];
 	choice?: string;
+	off?: string[];
 } = {}) {
 	let command!: (args: string, ctx: ExtensionContext) => Promise<void>;
 	let options: string[] | undefined;
@@ -22,7 +23,7 @@ async function runPicker({ args = "", available = [opus, frontier, otherProvider
 			command = config.handler;
 		},
 		async setModel(model: unknown) { selections.push(model); return true; },
-	} as unknown as ExtensionAPI);
+	} as unknown as ExtensionAPI, (id) => off.includes(id) ? { until: Date.now() + 60_000, status: 429 } : undefined);
 	let refreshed = false;
 	await command(args, {
 		hasUI: true,
@@ -62,4 +63,10 @@ test("keeps full labels for routes that would have the same short name", async (
 	const result = await runPicker({ available: [opus, direct], choice: `${opus.id} [magpie]` });
 	assert.deepEqual(result.options, [`${opus.id} [magpie]`, `${direct.id} [magpie]`]);
 	assert.deepEqual(result.selections, [opus]);
+});
+
+test("matches loosely and lists a group that is off below similar matches", async () => {
+	const backup = { ...frontier, id: "vps/group/frontier-2", name: "Frontier 2" };
+	const result = await runPicker({ args: "frntier", available: [frontier, backup, opus], off: [frontier.id] });
+	assert.deepEqual(result.options?.map((label) => label.split(" ")[0]), ["group/frontier-2", "group/frontier"]);
 });

@@ -151,3 +151,19 @@ test("search accepts a bracketed paste split across input events", async () => {
 	component.handleInput!("\r");
 	assert.equal(await result, "paste target");
 });
+
+test("search matches letters in order and lists the best match first", async () => {
+	let component!: Component;
+	const keys = new KeybindingsManager(TUI_KEYBINDINGS, {});
+	const ctx = { mode: "tui", ui: { custom(factory: Function) {
+		return new Promise<string | undefined>(done => { component = factory({ terminal: { rows: 11, columns: 80 }, requestRender() {} }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, keys, done); });
+	} } } as unknown as ExtensionContext;
+	const result = selectCommandOutput(ctx, "Commands", ["pnpm test · docs", "deploy staging", "pnpm run deploy"], { searchable: true });
+	component.render(80);
+	for (const character of "dplystg") component.handleInput!(character);
+	const rendered = component.render(80).map(stripTerminalSequences).join("\n");
+	assert.match(rendered, /→ deploy staging/);
+	assert.doesNotMatch(rendered, /pnpm test/);
+	component.handleInput!("\r");
+	assert.equal(await result, "deploy staging");
+});

@@ -390,7 +390,8 @@ test("registers tools with flat object roots and strict actions", async () => {
 	assert.deepEqual(app.tools.map(({ name }) => name), [...expected.keys(), "pi_git_pr", "pi_pr_status", "pi_pr_merge"]);
 	for (const tool of app.tools) {
 		// The conflict tool holds no workflow authority, so models and Codemode scripts may call it in parallel.
-		if (tool.name !== "git_conflict") {
+		if (tool.name === "git_conflict") assert.equal(tool.exposure, "codemode");
+		else {
 			assert.equal(tool.executionMode, "sequential", tool.name);
 			// Codemode scripts must not batch guarded actions or filter their results; `only` mode keeps model-only tools declared.
 			assert.equal(tool.exposure, "model-only", tool.name);

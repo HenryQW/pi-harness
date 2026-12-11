@@ -18,7 +18,7 @@ For `kind: "conflict"`, use the returned `strategy`:
 - `merge`: `ours` is the PR branch; `theirs` is the pinned base.
 - `rebase`: `ours` is the pinned base with commits already replayed; `theirs` is the PR commit being replayed.
 
-Call `git_conflict` with `{ "action": "list" }`, then `show` only blocks in the returned paths. Never grep for markers or edit marker lines by hand. Resolve the blocks of one file in one `resolve` call, with each block number and identifier (ID). Use `@ours`, `@theirs`, `@both` (ours then theirs), or `@base` (diff3 or zdiff3 markers only). The limit is 256 blocks per call; continue with the returned `remaining` blocks. For a combined edit, resolve to `@both`, then edit the joined lines. If a block changed, nothing was written: call `list` again.
+From a `codemode` script, call `git_conflict` with `{ "action": "list" }`, then `show` only blocks in the returned paths. Never grep for markers or edit marker lines by hand. Resolve the blocks of one file in one `resolve` call, with each block number and identifier (ID). Use `@ours`, `@theirs`, `@both` (ours then theirs), or `@base` (diff3 or zdiff3 markers only). The limit is 256 blocks per call; continue with the returned `remaining` blocks. For a combined edit, resolve to `@both`, then edit the joined lines. If a block changed, nothing was written: call `list` again.
 
 A path with a `note` instead of blocks needs a whole-file decision. Stop and ask the user; do not pass it to `continue`. Preserve compatible work from both sides. Ask the user if the resolution needs a product, interface, data, or migration decision. Otherwise, call `continue` with the complete declared path set. More than one replayed commit can conflict: repeat until verified.
 

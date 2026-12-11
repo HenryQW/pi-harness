@@ -1,9 +1,17 @@
 import { hostname } from "node:os";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 import { isActionName, localApproval, metadata, parseProbe, probeOutput, probeScript, runOp } from "../src/bridge.mjs";
 import { desktopCheck, NativeTerminal, validTarget } from "../src/native.ts";
 import { actionsScript, listScript } from "../src/operations.ts";
+
+// Codemode lists these tools by name in one namespace, so they add no declarations to each request.
+const namespace = { name: "onepassword", aliases: ["1password"], description: "1Password vault and item metadata lists and approved actions on the selected approval Mac" };
+const Vault = Type.Object({ id: Type.String(), name: Type.String() });
+const Item = Type.Object({ id: Type.String(), title: Type.String(), category: Type.String(), vault: Vault });
+const ListOutput = Type.Object({ piHost: Type.String(), approvalMac: Type.String(), rows: Type.Union([Type.Array(Vault), Type.Array(Item)]) });
+const ActionsOutput = Type.Object({ approvalMac: Type.String(), actions: Type.Array(Type.String()) });
+const json = (value: Static<typeof ListOutput> | Static<typeof ActionsOutput>) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], structuredContent: value, details: undefined });
 
 const profileId = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const remoteProbe = `/bin/sh -c '${[desktopCheck, probeScript].join("\n").replaceAll("'", "'\\''")}'`;
@@ -197,6 +205,9 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput, termi
 	pi.registerTool({
 		name: "onepassword_list",
 		label: "1Password list",
+		exposure: "codemode",
+		namespace,
+		outputSchema: ListOutput,
 		description: "List 1Password vault or item metadata on the selected approval Mac, or on the Pi host by default when signed op is available on macOS. Use the op skill for account selection and secret handling.",
 		parameters: Type.Object({
 			operation: Type.Union([Type.Literal("vaults"), Type.Literal("items")]),
@@ -212,13 +223,16 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput, termi
 				? await runOp(selection.executable, input, signal)
 				: metadata(input.operation, await requestRemote(selection, listScript(input), "result", signal));
 			const name = selection.kind === "local" ? "local" : selection.machine.label;
-			return { content: [{ type: "text", text: JSON.stringify({ piHost: origin, approvalMac: name, rows }) }], details: undefined };
+			return json({ piHost: origin, approvalMac: name, rows: rows as Static<typeof ListOutput>["rows"] });
 		},
 	});
 
 	pi.registerTool({
 		name: "onepassword_actions",
 		label: "1Password action names",
+		exposure: "codemode",
+		namespace,
+		outputSchema: ActionsOutput,
 		description: "List configured action names on the selected remote approval Mac. Use when the user wants to see available actions. This does not request 1Password approval or run an action.",
 		parameters: Type.Object({}, { additionalProperties: false }),
 		async execute(_id, input, signal) {
@@ -229,13 +243,15 @@ export default function onePassword(pi: ExtensionAPI, probe = probeOutput, termi
 			if (selection?.kind !== "remote") throw new Error("Select a remote approval Mac with /1password.");
 			const actions = await requestRemote(selection, actionsScript(), "actions", signal);
 			if (!Array.isArray(actions) || !actions.every(isActionName)) throw new Error("The approval Mac returned invalid action names.");
-			return { content: [{ type: "text", text: JSON.stringify({ approvalMac: selection.machine.label, actions }) }], details: undefined };
+			return json({ approvalMac: selection.machine.label, actions });
 		},
 	});
 
 	pi.registerTool({
 		name: "onepassword_action",
 		label: "1Password action",
+		exposure: "codemode",
+		namespace,
 		description: "Run a user-requested named action on the selected remote approval Mac. The Mac sets the credential and HTTPS destination. Returns completion status only.",
 		parameters: Type.Object({ action: Type.String() }, { additionalProperties: false }),
 		async execute(_id, input, signal) {
