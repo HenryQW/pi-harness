@@ -179,7 +179,7 @@ importers:
         specifier: ^4.1.3
         version: link:../../packages/pi-config-store
       '@henryqw/pi-mux':
-        specifier: ^0.1.0
+        specifier: ^0.1.2
         version: link:../../packages/pi-mux
       '@henryqw/pi-task-models':
         specifier: ^11.0.1

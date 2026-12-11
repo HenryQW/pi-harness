@@ -39,9 +39,35 @@ async function assertLockReleased(dir: string) {
 }
 function start(dir: string, spec: JobSpec, runnerPath = runner, nodeArgs: string[] = []) {
 	const child = spawn(process.execPath, [...nodeArgs, runnerPath, dir], { env: { ...process.env, HERDR_WORKSPACE_ID: spec.workspaceId,
-		HERDR_TAB_ID: "tab", HERDR_PANE_ID: "pane", HERDR_SOCKET_PATH: spec.socketPath }, stdio: "ignore" });
-	const done = new Promise<number | null>((resolve) => child.once("exit", resolve));
-	return { child, done };
+		HERDR_TAB_ID: "tab", HERDR_PANE_ID: "pane", HERDR_SOCKET_PATH: spec.socketPath }, stdio: ["ignore", "ignore", "pipe"] });
+	let stderr = "";
+	child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+	const done = new Promise<number | null>((resolve) => child.once("close", resolve));
+	return { child, done, stderr: () => stderr };
+}
+// Copy a package's published files and its dependency closure into a flat node_modules, as an install does.
+// Peer dependencies stay out: only the Pi loader supplies them, and the standalone runner starts outside it.
+async function installPublished(packageDir: string, nodeModules: string): Promise<string> {
+	const manifest = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8")) as { name: string; files?: string[]; dependencies?: Record<string, string> };
+	const target = join(nodeModules, manifest.name);
+	if (await fs.lstat(target).then(() => true, () => false)) return target;
+	await mkdir(target, { recursive: true });
+	if (manifest.files) {
+		await cp(join(packageDir, "package.json"), join(target, "package.json"));
+		for (const entry of manifest.files) await cp(join(packageDir, entry), join(target, entry), { recursive: true }).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+	} else await cp(packageDir, target, { recursive: true, filter: source => !source.slice(packageDir.length).split("/").includes("node_modules") });
+	for (const name of Object.keys(manifest.dependencies ?? {})) {
+		let from = packageDir, found: string | undefined;
+		for (;;) {
+			const candidate = join(from, "node_modules", name);
+			if (await fs.lstat(candidate).then(() => true, () => false)) { found = await realpath(candidate); break; }
+			if (from === join(from, "..")) break;
+			from = join(from, "..");
+		}
+		assert.ok(found, `Dependency ${name} of ${manifest.name} is not installed in the workspace`);
+		await installPublished(found, nodeModules);
+	}
+	return target;
 }
 async function waitFor<T>(read: () => Promise<T | undefined>, timeout = 8000): Promise<T> {
 	const deadline = Date.now() + timeout;
@@ -54,12 +80,9 @@ test("installed standalone runner drains substantial output and trailing bytes b
 	const command = `exec '${process.execPath}' -e 'process.stdout.write("x".repeat(2 * 1024 * 1024)); process.stdout.end("a b\\n雪\\n")'`;
 	for (const [script, expected, code] of [[command, "succeeded", 0], ["printf 'failed' >&2; exit 7", "failed", 7]] as const) {
 		const f = await fixture(t, script, { outputBytes: Buffer.byteLength(output) + 1024 });
-		const installed = join(f.root, "node_modules", "@henryqw", "pi-mux-tools");
-		await mkdir(installed, { recursive: true });
-		await cp(new URL("../package.json", import.meta.url), join(installed, "package.json"));
-		await cp(new URL("../dist", import.meta.url), join(installed, "dist"), { recursive: true });
-		await symlink(await realpath(new URL("../node_modules/@henryqw/pi-mux", import.meta.url)), join(f.root, "node_modules", "@henryqw", "pi-mux"), "dir");
-		assert.equal(await start(f.dir, f.spec, join(installed, "dist", "command-runner.js")).done, 0);
+		const installed = await installPublished(fileURLToPath(new URL("..", import.meta.url)), join(f.root, "node_modules"));
+		const run = start(f.dir, f.spec, join(installed, "dist", "command-runner.js"));
+		assert.equal(await run.done, 0, run.stderr());
 		const job = await readJob(f.dir);
 		assert.equal(job.state, expected); assert.equal(job.result?.exitCode, code);
 		assert.equal(await readFile(job.outputPath, "utf8"), code ? "failed" : output);

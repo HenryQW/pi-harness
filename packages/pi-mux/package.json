@@ -1,6 +1,6 @@
 {
   "name": "@henryqw/pi-mux",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Shared clients for the Herdr and Rex terminal multiplexers, checkout admission, path locks and the Herdr or Rex mode choice, for Node.js tools and Pi packages.",
   "keywords": [
     "pi-package",
@@ -25,6 +25,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./herdr": {
+      "types": "./dist/herdr.d.ts",
+      "import": "./dist/herdr.js"
     }
   },
   "scripts": {
