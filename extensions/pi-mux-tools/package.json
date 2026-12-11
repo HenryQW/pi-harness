@@ -1,6 +1,6 @@
 {
   "name": "@henryqw/pi-mux-tools",
-  "version": "7.1.1",
+  "version": "7.2.0",
   "description": "Clone, hand off, name, and finish Pi conversations in Herdr or Rex, with mergeable side questions.",
   "keywords": [
     "pi-package",

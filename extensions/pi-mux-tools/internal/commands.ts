@@ -9,10 +9,14 @@ import { createHerdrToolsConfigStore } from "./config.ts";
 import { showCommandOutput, showCommandText } from "./command-output.ts";
 import { selectCommandOutput } from "./command-select.ts";
 import { checkoutAdmission, checkoutKey, HerdrRequestError, requestHerdr, withWorktreeLock, type CheckoutAdmission } from "@henryqw/pi-mux";
-import { cancelJob, inventoryJobs, jobId, listJobs, outputTail, privateDirectory, pruneExpired, pruneJob, readJob, readPrivate, readPublishedSpec, recordNonDispatch, recoveryDiagnostic, releaseJob, terminal, userReleased, validateSpec, withCommandRemovalGuard, withCommandStoreLock, writePrivate, type Job, type JobSpec } from "./command-state.ts";
+import { cancelJob, inventoryJobs, jobId, listJobs, outputTail, privateDirectory, pruneExpired, pruneJob, readJob, readPrivate, readPublishedSpec, recordNonDispatch, recordRunnerNotStarted, recoveryDiagnostic, releaseJob, runnerLogTail, terminal, userReleased, validateSpec, waitForCommandStoreLock, withCommandRemovalGuard, writePrivate, type Job, type JobSpec } from "./command-state.ts";
 import { currentPlace, herdrOnly } from "./mux.ts";
 
 const runner = fileURLToPath(new URL("../dist/command-runner.js", import.meta.url));
+// The pane closes when the runner exits, so the runner's own messages go to a private log in the job directory.
+// The redirect also keeps a failure before the runner's first line, such as a module that does not load.
+// Only the log is private: the command gets the inherited file mode mask back.
+const runnerLauncher = 'mask=$(umask) && umask 077 && exec >>"$3/runner.log" 2>&1 && umask "$mask" && exec "$@"';
 const completionType = "background-command-completion";
 const agePruneBatch = 25;
 const pruneWarning = "Another Pi session may still need it. Pi cannot prove that all readers have finished. Deletion cannot be undone. Only output.log is deleted; identity, completion, delivery, and audit records remain.";
@@ -77,7 +81,8 @@ export class CommandManager {
 		const spec: JobSpec = { ...input, runtimeMs: policy.runtimeMs, outputBytes: policy.outputBytes, version: 1, id, token: randomUUID(), workspaceId, socketPath, createdAt: Date.now() };
 		validateSpec(spec);
 		await privateDirectory(this.root, true);
-		const prepared = await withCommandStoreLock(this.root, async () => {
+		const prepared = await waitForCommandStoreLock(this.root, signal, async () => {
+			if (signal?.aborted) throw new Error("Command launch aborted before dispatch.");
 			const jobs = await this.refresh();
 			const duplicate = jobs.find((job) => job.spec.sessionId === input.sessionId && job.spec.callId === input.callId);
 			if (duplicate) return { job: duplicate, fresh: false };
@@ -100,7 +105,7 @@ export class CommandManager {
 			if (signal?.aborted) throw new HerdrRequestError("aborted", "Command launch aborted before dispatch.", false);
 			const response = await this.request("layout.apply", {
 				workspace_id: workspaceId, focus: false,
-				root: { type: "pane", cwd: input.cwd, command: [process.execPath, runner, job.dir], env: {} },
+				root: { type: "pane", cwd: input.cwd, command: ["/bin/sh", "-c", runnerLauncher, "pi-command-runner", process.execPath, runner, job.dir], env: {} },
 			}, { signal });
 			const layout = response.layout as { workspace_id?: unknown; tab_id?: unknown; root?: { type?: unknown; pane_id?: unknown } } | undefined;
 			if (response.type !== "layout_apply" || layout?.workspace_id !== workspaceId || typeof layout.tab_id !== "string" || layout.root?.type !== "pane" || typeof layout.root.pane_id !== "string") throw new Error("Herdr did not return the exact command terminal identity.");
@@ -112,6 +117,20 @@ export class CommandManager {
 		return await readJob(job.dir);
 	}
 	async get(id: string): Promise<Job> { return await readJob(join(this.root, jobId(id))); }
+	// A dispatched runner that never claimed its job and whose pane Herdr no longer has cannot start a shell after the seal.
+	// Only Herdr's pane_not_found answer is evidence. Any other answer or transport error keeps ownership unknown.
+	async sealUnstarted(job: Job): Promise<Job> {
+		if (job.claim || job.nonDispatch || !job.dispatch || job.state !== "unknown") return job;
+		try {
+			await this.request("pane.get", { pane_id: job.dispatch.paneId }, { socketPath: job.spec.socketPath, timeoutMs: 2000 });
+			return job;
+		} catch (error) {
+			if (!(error instanceof HerdrRequestError) || error.code !== "pane_not_found") return job;
+		}
+		if (!await recordRunnerNotStarted(job, job.dispatch)) return await this.get(job.spec.id);
+		this.admission.complete(`command:${job.spec.id}`);
+		return await this.get(job.spec.id);
+	}
 	async cancel(id: string, expected?: JobSpec, check: () => void = () => {}): Promise<void> {
 		const dir = join(this.root, jobId(id));
 		await privateDirectory(dir);
@@ -153,6 +172,8 @@ export class CommandManager {
 async function recoverCommand(manager: CommandManager, spec: JobSpec, ctx: ExtensionContext, check: () => void, cancelFirst = false): Promise<boolean> {
 	if (!ctx.hasUI) throw new Error("Command recovery requires a user interface; protection stays held.");
 	if (cancelFirst) { await manager.cancel(spec.id, spec, check); ctx.ui.notify("Cancellation requested. This is not proof of termination.", "info"); }
+	const listed = (await inventoryJobs(manager.root)).find(entry => entry.id === spec.id);
+	if (listed?.job && JSON.stringify(listed.spec) === JSON.stringify(spec)) await manager.sealUnstarted(listed.job);
 	const current = (await inventoryJobs(manager.root)).find(entry => entry.id === spec.id);
 	check();
 	if (!current?.spec || JSON.stringify(current.spec) !== JSON.stringify(spec)) throw new Error("Command identity or scope cannot be verified; protection stays held.");
@@ -199,11 +220,11 @@ export function registerCommands(pi: ExtensionAPI): CommandManager {
 	pi.registerTool({
 		name: "background_command", label: "Background command", parameters: commandParameters,
 		description: "Main-only launch of an already authorized, bounded noninteractive local shell command in its own Herdr terminal; list, inspect output, or cancel it. Declare write access if it can change files, Git state, or external resources. Read access is not enforced; no sandbox. Do not detach processes or use remote or interactive jobs. Unknown launch or ownership is not permission to retry. Status and cancel remain available while checkout writes are blocked.",
-		outputSchema: Type.Object({ jobs: Type.Array(summarySchema), totalJobs: Type.Number(), output: Type.Optional(Type.String()) }),
+		outputSchema: Type.Object({ jobs: Type.Array(summarySchema), totalJobs: Type.Number(), output: Type.Optional(Type.String()), runnerLog: Type.Optional(Type.String()) }),
 		async execute(callId, input, signal, _update, ctx) {
 			validateRequest(input);
 			let jobs: Job[];
-			let output: string | undefined;
+			let output: string | undefined, runnerLog: string | undefined;
 			if (input.action === "launch") {
 				assertMainLaunch();
 				const loaded = store.loadSync(); reporter.report(ctx, store, loaded);
@@ -223,9 +244,9 @@ export function registerCommands(pi: ExtensionAPI): CommandManager {
 			else {
 				if (input.action === "cancel") await manager.cancel(input.id!);
 				const job = await manager.get(input.id!);
-				jobs = [job]; output = await outputTail(job);
+				jobs = [job]; output = await outputTail(job); runnerLog = await runnerLogTail(job) || undefined;
 			}
-			const structuredContent = { jobs: jobs.sort((a, b) => Number(terminal(a.state)) - Number(terminal(b.state)) || b.spec.createdAt - a.spec.createdAt).slice(0, 20).map(summary), totalJobs: jobs.length, ...(output === undefined ? {} : { output }) };
+			const structuredContent = { jobs: jobs.sort((a, b) => Number(terminal(a.state)) - Number(terminal(b.state)) || b.spec.createdAt - a.spec.createdAt).slice(0, 20).map(summary), totalJobs: jobs.length, ...(output === undefined ? {} : { output }), ...(runnerLog === undefined ? {} : { runnerLog }) };
 			const isError = jobs.some((job) => ["failed", "cancelled", "timeout", "output_limit", "unknown"].includes(job.state));
 			return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], details: undefined, structuredContent, isError };
 		},
@@ -401,7 +422,8 @@ export function registerCommands(pi: ExtensionAPI): CommandManager {
 				const job = item.job ?? { spec, dir, state: "unknown" as const, outputPath: join(dir, "output.log") };
 				const output = await outputTail(job);
 				check();
-				const metadata = JSON.stringify({ ...summary(job), diagnostic: item.diagnostic }, null, 2);
+				const runnerLog = await runnerLogTail(job) || undefined;
+				const metadata = JSON.stringify({ ...summary(job), diagnostic: item.diagnostic, runnerLog }, null, 2);
 				if (ctx.mode === "tui") await showCommandOutput(ctx, metadata, output);
 				else ctx.ui.notify(`${metadata}\n${output}`, "info");
 				check();
@@ -437,6 +459,7 @@ export function registerCommands(pi: ExtensionAPI): CommandManager {
 		try {
 			for (let job of await manager.refresh([await checkoutKey(pi, ctx)])) {
 				if (context !== ctx) return;
+				try { job = await manager.sealUnstarted(job); } catch (error) { report(ctx, error, job); continue; }
 				if (!terminal(job.state) || job.spec.sessionId !== ctx.sessionManager.getSessionId()) continue;
 				try { await withWorktreeLock(join(job.dir, "spec.json"), async () => {
 					job = await manager.get(job.spec.id);

@@ -18,12 +18,13 @@ export interface RunnerIdentity { id: string; token: string; runnerId: string; w
 export interface RunnerState extends RunnerIdentity {
 	state: CommandState; updatedAt: number; exitCode: number | null; signal: string | null; failure?: string;
 }
-export interface NonDispatchProof {
+// The claim slot holds this terminal proof instead of a runner identity. Either proof prevents a later runner claim.
+export type NonDispatchProof = {
 	version: 1; id: string; token: string; workspaceId: string; updatedAt: number;
-	state: "failed" | "cancelled"; reason: "not_dispatched";
-}
+} & ({ state: "failed" | "cancelled"; reason: "not_dispatched" } | { state: "failed"; reason: "runner_not_started"; tabId: string; paneId: string });
+export interface DispatchIdentity { tabId: string; paneId: string }
 export interface Job {
-	spec: JobSpec; dir: string; claim?: RunnerIdentity; result?: RunnerState; nonDispatch?: NonDispatchProof;
+	spec: JobSpec; dir: string; claim?: RunnerIdentity; result?: RunnerState; nonDispatch?: NonDispatchProof; dispatch?: DispatchIdentity;
 	state: CommandState; outputPath: string; released?: boolean; pruned?: boolean;
 }
 export interface CommandInventory {
@@ -65,7 +66,8 @@ export function validateSpec(spec: JobSpec): void {
 function parseNonDispatch(value: unknown, spec: JobSpec): NonDispatchProof {
 	const p = record(value);
 	if (p.version !== 1 || p.id !== spec.id || p.token !== spec.token || p.workspaceId !== spec.workspaceId ||
-		!integer(p.updatedAt, spec.createdAt, Number.MAX_SAFE_INTEGER) || (p.state !== "failed" && p.state !== "cancelled") || p.reason !== "not_dispatched") {
+		!integer(p.updatedAt, spec.createdAt, Number.MAX_SAFE_INTEGER) || !(p.reason === "not_dispatched" ? p.state === "failed" || p.state === "cancelled"
+			: p.reason === "runner_not_started" && p.state === "failed" && text(p.tabId) && text(p.paneId))) {
 		throw new Error("Invalid non-dispatch proof; ownership remains unknown.");
 	}
 	return p as unknown as NonDispatchProof;
@@ -113,6 +115,20 @@ async function withPrivateLock<T>(dir: string, operation: () => Promise<T>): Pro
 const publicationLock = new AsyncLocalStorage<string>();
 export async function withCommandStoreLock<T>(root: string, operation: (descriptor: number) => Promise<T>): Promise<T> {
 	return await withWorktreeLock(root, (descriptor) => publicationLock.run(root, () => operation(descriptor)));
+}
+// Parallel launches hold the store lock only to publish, so a launch waits for it a bounded time.
+// It never retries after entry, inside its own store lock, or for a legacy lock directory: none clears by waiting.
+export async function waitForCommandStoreLock<T>(root: string, signal: AbortSignal | undefined, operation: (descriptor: number) => Promise<T>): Promise<T> {
+	for (let attempt = 0; ; attempt++) {
+		let entered = false;
+		try { return await withCommandStoreLock(root, (descriptor) => { entered = true; return operation(descriptor); }); }
+		catch (error) {
+			if (entered || publicationLock.getStore() === root || (error as NodeJS.ErrnoException).code !== "ELOCKED" ||
+				((error as Error).cause as NodeJS.ErrnoException | undefined)?.code === "EISDIR" || attempt >= 400) throw error;
+		}
+		if (signal?.aborted) throw new Error("Command launch aborted before dispatch.");
+		await delay(25);
+	}
 }
 // Call under the checkout lock. Keep command publication excluded through actual removal.
 export async function withCommandRemovalGuard<T>(root: string, checkout: string, operation: (descriptor: number) => Promise<T>): Promise<T> {
@@ -200,6 +216,23 @@ export async function recordNonDispatch(job: Job, error: unknown): Promise<boole
 		return true;
 	});
 }
+// Call only after Herdr reports that the dispatched pane is absent. The seal itself is the safety proof:
+// it takes the exclusive claim slot under the job lock, so no runner can claim the job or start its shell later.
+export async function recordRunnerNotStarted(job: Job, dispatch: DispatchIdentity): Promise<boolean> {
+	return await withPrivateLock(job.dir, async () => {
+		const spec = await readSpec(job.dir);
+		if (spec.id !== job.spec.id || spec.token !== job.spec.token) throw new Error("Foreign runner start identity.");
+		for (const file of ["claim.json", "state.json", "uncertain.json"]) {
+			if (await readPrivateUnlocked(join(job.dir, file)) !== undefined) return false;
+		}
+		const saved = record(await readPrivateUnlocked(join(job.dir, "dispatch.json")) ?? {});
+		if (saved.id !== spec.id || saved.token !== spec.token || saved.tabId !== dispatch.tabId || saved.paneId !== dispatch.paneId) return false;
+		const proof: NonDispatchProof = { version: 1, id: spec.id, token: spec.token, workspaceId: spec.workspaceId,
+			updatedAt: Date.now(), state: "failed", reason: "runner_not_started", tabId: dispatch.tabId, paneId: dispatch.paneId };
+		await writePrivateUnlocked(join(job.dir, "claim.json"), proof);
+		return true;
+	});
+}
 async function syncDirectory(dir: string): Promise<void> {
 	const handle = await open(dir, "r");
 	try { await handle.sync(); } finally { await handle.close(); }
@@ -236,7 +269,7 @@ export async function readJob(dir: string, wait = true): Promise<Job> {
 async function readJobUnlocked(dir: string): Promise<Job> {
 		const spec = await readSpec(dir);
 		const rawClaim = await readPrivateUnlocked(join(dir, "claim.json"));
-		const nonDispatch = rawClaim !== undefined && record(rawClaim).reason === "not_dispatched" ? parseNonDispatch(rawClaim, spec) : undefined;
+		const nonDispatch = rawClaim !== undefined && ["not_dispatched", "runner_not_started"].includes(String(record(rawClaim).reason)) ? parseNonDispatch(rawClaim, spec) : undefined;
 		const claim = rawClaim === undefined || nonDispatch ? undefined : parseIdentity(rawClaim, spec);
 		const rawResult = await readPrivateUnlocked(join(dir, "state.json"));
 		let result: RunnerState | undefined;
@@ -249,18 +282,21 @@ async function readJobUnlocked(dir: string): Promise<Job> {
 			if (r.state === "succeeded" && (r.exitCode !== 0 || r.signal !== null)) throw new Error("Invalid successful command completion.");
 			result = r as unknown as RunnerState;
 		}
-		const dispatch = await readPrivateUnlocked(join(dir, "dispatch.json"));
-		if (dispatch !== undefined) {
-			const d = record(dispatch);
+		const rawDispatch = await readPrivateUnlocked(join(dir, "dispatch.json"));
+		let dispatch: DispatchIdentity | undefined;
+		if (rawDispatch !== undefined) {
+			const d = record(rawDispatch);
 			if (d.id !== spec.id || d.token !== spec.token || d.workspaceId !== spec.workspaceId || !text(d.tabId) || !text(d.paneId) ||
 				(claim && (d.tabId !== claim.tabId || d.paneId !== claim.paneId))) throw new Error("Herdr terminal identity does not match the command runner.");
+			dispatch = { tabId: d.tabId, paneId: d.paneId };
 		}
 		const uncertain = await readPrivateUnlocked(join(dir, "uncertain.json"));
 		if (uncertain !== undefined) {
 			const u = record(uncertain);
 			if (u.id !== spec.id || u.token !== spec.token) throw new Error("Foreign dispatch record.");
 		}
-		if (nonDispatch && (claim || result || dispatch !== undefined || uncertain !== undefined)) throw new Error("Conflicting command dispatch proof; ownership remains unknown.");
+		if (nonDispatch && (claim || result || uncertain !== undefined || (nonDispatch.reason === "not_dispatched" ? dispatch !== undefined
+			: dispatch?.tabId !== nonDispatch.tabId || dispatch.paneId !== nonDispatch.paneId))) throw new Error("Conflicting command dispatch proof; ownership remains unknown.");
 		const state = nonDispatch ? nonDispatch.state : result && (terminal(result.state) || Date.now() - result.updatedAt < 10_000) ? result.state
 			: !claim && uncertain === undefined && Date.now() - spec.createdAt < 10_000 ? "starting" : "unknown";
 		const pruneAuthorized = await controlRecord(dir, spec, "pruned");
@@ -270,7 +306,7 @@ async function readJobUnlocked(dir: string): Promise<Job> {
 			try { await lstat(join(dir, "output.log")); }
 			catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; pruned = true; }
 		}
-		return { spec, dir, claim, result, nonDispatch, state, outputPath: join(dir, "output.log"), ...(pruned ? { pruned: true } : {}) };
+		return { spec, dir, claim, result, nonDispatch, ...(dispatch ? { dispatch } : {}), state, outputPath: join(dir, "output.log"), ...(pruned ? { pruned: true } : {}) };
 }
 export async function listJobs(root: string, checkouts?: readonly string[]): Promise<Job[]> {
 	await privateDirectory(root, true);
@@ -444,16 +480,20 @@ export async function cancellationRequested(dir: string, spec: JobSpec): Promise
 	return true;
 }
 export async function outputTail(job: Job): Promise<string> {
+	return await fileTail(job.outputPath, 8192, "output") ?? (await controlRecord(job.dir, job.spec, "pruned") ? "(Output has been pruned.)" : "");
+}
+// The launch wrapper appends the runner's own stdout and stderr here, including a failure before its claim.
+export async function runnerLogTail(job: Pick<Job, "dir">): Promise<string> {
+	return await fileTail(join(job.dir, "runner.log"), 4096, "runner log") ?? "";
+}
+async function fileTail(file: string, max: number, label: string): Promise<string | undefined> {
 	let handle;
-	try { handle = await open(job.outputPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-	catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return await controlRecord(job.dir, job.spec, "pruned") ? "(Output has been pruned.)" : "";
-		throw error;
-	}
+	try { handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+	catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
 	try {
 		const info = await handle.stat();
-		if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 || info.nlink !== 1) throw new Error("Unsafe command output file.");
-		const buffer = Buffer.alloc(Math.min(info.size, 8192));
+		if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 || info.nlink !== 1) throw new Error(`Unsafe command ${label} file.`);
+		const buffer = Buffer.alloc(Math.min(info.size, max));
 		const { bytesRead } = await handle.read(buffer, 0, buffer.length, Math.max(0, info.size - buffer.length));
 		return buffer.subarray(0, bytesRead).toString("utf8");
 	} finally { await handle.close(); }
