@@ -808,8 +808,8 @@ test("runner completion recovers a lost launch response and releases durable own
 	let execution: ReturnType<typeof start> | undefined;
 	const manager = new CommandManager(join(root, "commands"), h.admission, async (_method, params) => {
 		const argv = (params.root as { command: string[] }).command;
-		assert.equal(argv[0], process.execPath); assert.equal(argv[1], runner);
-		const job = await readJob(argv[2]!);
+		assert.deepEqual(argv.slice(4, 6), [process.execPath, runner]);
+		const job = await readJob(argv.at(-1)!);
 		execution = start(job.dir, job.spec);
 		throw new Error("response lost after launch");
 	});
@@ -817,6 +817,71 @@ test("runner completion recovers a lost launch response and releases durable own
 	await execution!.done;
 	assert.equal((await manager.get(job.spec.id)).state, "succeeded");
 	assert.equal(await h.event("tool_call", { toolCallId: "edit", toolName: "edit", input: {} }), undefined);
+});
+
+test("the launch wrapper keeps a runner failure before its claim in runner.log, and status shows it", async (t) => {
+	const root = await environment(t), h = host(root);
+	let tool: any;
+	const manager = registerCommands({ ...h.pi, registerTool(value: any) { tool = value; }, registerCommand() {} } as unknown as ExtensionAPI);
+	// The runner module fails at import, as an installed runner did when a dependency was missing.
+	const broken = join(root, "broken-runner.mjs");
+	await writeFile(broken, 'import { execSync } from "node:child_process";\nprocess.stderr.write("umask " + execSync("umask"));\nawait import("@henryqw/missing-runner-dependency");\n');
+	let exit!: Promise<number | null>;
+	t.mock.method(manager, "request", async (_method: string, params: { root: { command: string[] } }) => {
+		const argv = params.root.command;
+		const child = spawn(argv[0]!, [...argv.slice(1, 5), broken, argv.at(-1)!], { cwd: root, stdio: "ignore" });
+		exit = new Promise((resolve) => child.once("close", resolve));
+		return { type: "layout_apply", layout: { workspace_id: "workspace", tab_id: "tab", root: { type: "pane", pane_id: "pane" } } };
+	});
+	const job = await manager.launch(input(root), policy);
+	assert.equal(await exit, 1);
+	const log = join(job.dir, "runner.log");
+	assert.equal((await fs.lstat(log)).mode & 0o777, 0o600);
+	const status = await tool.execute("status", { action: "status", id: job.spec.id }, undefined, undefined, {});
+	assert.match(status.structuredContent.runnerLog, /ERR_MODULE_NOT_FOUND.*@henryqw\/missing-runner-dependency/s);
+	// Only the log is private. The runner and its command keep the inherited file mode mask.
+	assert.ok(status.structuredContent.runnerLog.startsWith(`umask ${spawnSync("/bin/sh", ["-c", "umask"], { encoding: "utf8" }).stdout}`));
+	assert.equal(status.structuredContent.runnerLog, await readFile(log, "utf8"));
+	await assert.rejects(fs.lstat(join(job.dir, "claim.json")), { code: "ENOENT" });
+});
+
+test("the recovery scan seals a dispatched runner without a claim only when Herdr reports its pane absent", async (t) => {
+	const root = await environment(t), h = host(root), sessionManager = SessionManager.inMemory(root);
+	const callEntryId = sessionManager.appendMessage({ role: "user", content: "run", timestamp: Date.now() });
+	const sent: any[] = [];
+	const ctx = { cwd: root, sessionManager, hasUI: true, isIdle: () => true, hasPendingMessages: () => false, ui: { notify() {} } } as unknown as ExtensionContext;
+	const manager = registerCommands({ ...h.pi, registerTool() {}, registerCommand() {}, sendMessage(message: any) {
+		sent.push(message); sessionManager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
+	} } as unknown as ExtensionAPI);
+	t.after(() => h.event("session_shutdown", {}, ctx));
+	const f = await fixture(t, "printf must-not-start", { createdAt: Date.now() - 30_000 });
+	const spec = { ...f.spec, checkout: root, callEntryId, sessionId: sessionManager.getSessionId() };
+	const dir = join(manager.root, spec.id);
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	await chmod(manager.root, 0o700);
+	await writePrivate(join(dir, "spec.json"), spec);
+	await writePrivate(join(dir, "dispatch.json"), { id: spec.id, token: spec.token, workspaceId: spec.workspaceId, tabId: "tab", paneId: "pane" });
+	// A live pane and a transport error are not evidence. Only pane_not_found is.
+	const answers: Array<() => unknown> = [
+		() => ({ type: "pane_info", pane: { pane_id: "pane" } }),
+		() => { throw new HerdrRequestError("timeout", "Herdr request timed out.", true); },
+		() => { throw new HerdrRequestError("pane_not_found", "pane pane not found", true); },
+	];
+	const request = t.mock.method(manager, "request", async () => answers.shift()!());
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	await h.event("session_start", {}, ctx);
+	await waitFor(async () => { t.mock.timers.tick(1000); return request.mock.callCount() >= 2 ? true : undefined; });
+	await waitFor(async () => (await readJob(dir)).state === "unknown" && request.mock.callCount() === 2 ? true : undefined);
+	assert.ok(await h.event("tool_call", { toolCallId: "edit-unknown", toolName: "edit", input: {} }), "An unproved start must keep writes blocked");
+	await waitFor(async () => { t.mock.timers.tick(1000); return sent.length === 1 ? true : undefined; });
+	assert.deepEqual(request.mock.calls.map(call => [call.arguments[0], call.arguments[1], (call.arguments[2] as { socketPath?: string })?.socketPath]),
+		Array(3).fill(["pane.get", { pane_id: "pane" }, spec.socketPath]));
+	assert.deepEqual([sent[0].details.state, sent[0].details.failure, sent[0].details.runnerId], ["failed", "runner_not_started", null]);
+	assert.equal(await h.event("tool_call", { toolCallId: "edit-sealed", toolName: "edit", input: {} }), undefined);
+	// The seal holds the exclusive claim slot, so a late runner cannot claim or start the shell.
+	assert.equal(await start(dir, spec).done, 1);
+	await assert.rejects(fs.lstat(join(dir, "output.log")), { code: "ENOENT" });
+	assert.equal((await readJob(dir)).state, "failed");
 });
 
 test("shared admission blocks command launch behind Main and direct writes across event-bus facades", async (t) => {
@@ -833,9 +898,37 @@ test("shared admission blocks command launch behind Main and direct writes acros
 	await main.event("session_shutdown", {});
 	await assert.rejects(manager.launch(input(root), policy), /active writer \(direct\)/);
 	release();
-	await manager.guardRemoval(root, async () => {
-		await assert.rejects(manager.launch({ ...input(root), access: "read" }, policy), { code: "ELOCKED" });
+	const wait = t.mock.method(timers, "setTimeout", async () => {});
+	syncBuiltinESMExports();
+	try {
+		await manager.guardRemoval(root, async () => {
+			await assert.rejects(manager.launch({ ...input(root), access: "read" }, policy), { code: "ELOCKED" });
+		});
+		// Inside its own store lock, a launch cannot wait for the lock to clear.
+		assert.equal(wait.mock.callCount(), 0);
+	} finally { wait.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("a launch waits for a briefly held command store lock instead of failing at once", async (t) => {
+	const root = await environment(t), h = host(root);
+	const manager = new CommandManager(join(root, "commands"), h.admission, async () => ({
+		type: "layout_apply", layout: { workspace_id: "workspace", tab_id: "tab", root: { type: "pane", pane_id: "pane" } },
+	}));
+	await mkdir(manager.root, { mode: 0o700 });
+	let launch!: Promise<Job>, cancelled!: Promise<Job>;
+	const abort = new AbortController();
+	await withWorktreeLock(manager.root, async () => {
+		launch = manager.launch({ ...input(root), access: "read" }, policy);
+		cancelled = manager.launch({ ...input(root), access: "read", callId: "cancelled" }, policy, abort.signal);
+		for (const pending of [launch, cancelled]) pending.catch(() => {});
+		await delay(100);
+		abort.abort();
+		await delay(100);
 	});
+	assert.equal((await launch).spec.command, "printf once");
+	// A launch cancelled while it waits publishes no record.
+	await assert.rejects(cancelled, /aborted before dispatch/);
+	assert.deepEqual((await listJobs(manager.root)).map(job => job.spec.callId), ["call"]);
 });
 
 test("malformed or foreign state is preserved and blocks writes instead of granting authority", async (t) => {
@@ -1270,7 +1363,7 @@ test("release during an in-flight dispatch seals an unclaimed runner and duplica
 	let manager: CommandManager, dispatched = 0;
 	manager = new CommandManager(join(root, "commands"), h.admission, async (_method, params) => {
 		dispatched++;
-		const dir = (params.root as { command: string[] }).command[2]!;
+		const dir = (params.root as { command: string[] }).command.at(-1)!;
 		const job = await readJob(dir);
 		await manager.release(job.spec, true, () => {});
 		assert.equal(await start(dir, job.spec).done, 1);

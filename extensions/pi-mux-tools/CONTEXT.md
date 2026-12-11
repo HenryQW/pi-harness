@@ -13,7 +13,7 @@ An already authorized, bounded, noninteractive local shell command in a dedicate
 The packaged standalone Node process that owns one command's ordinary child process group, bounded output, private cancellation control, and atomic completion.
 
 **Command claim**:
-The private one-time record that binds an immutable job specification to one runner and exact Herdr terminal identities. It prevents another execution after uncertain dispatch or a crash.
+The private one-time record that binds an immutable job specification to one runner and exact Herdr terminal identities. It prevents another execution after uncertain dispatch or a crash. Pi can instead save a terminal proof in the same one-time slot: proved non-dispatch, or a runner that did not start because Herdr reports its pane absent.
 
 **Unknown command ownership**:
 An unproved launch or termination outcome. Writer admission and worktree-removal protection remain held; saved process numbers and screen text cannot release them.

@@ -62,7 +62,9 @@ Use `background_command` for an already authorized, noninteractive local command
 {"action":"launch","command":"pnpm test","access":"write"}
 ```
 
-Use `{"action":"list"}` to list jobs. Use `{"action":"status","id":"<job-id>"}` for status and the last 8192 output bytes. Use `{"action":"cancel","id":"<job-id>"}` to request cancellation. Lists show at most 20 jobs and the total count. Results include the full output path. Failed commands, limits, cancellation, and unknown ownership are error results.
+Use `{"action":"list"}` to list jobs. Use `{"action":"status","id":"<job-id>"}` for status and the last 8192 output bytes. If the runner wrote messages, status also returns the last 4096 bytes of its log as `runnerLog`. Use `{"action":"cancel","id":"<job-id>"}` to request cancellation.
+
+Lists show at most 20 jobs and the total count. Results include the full output path. Failed commands, limits, cancellation, and unknown ownership are error results.
 
 In the interactive terminal, run `/commands` to inspect commands. The list opens in the editor area, below the conversation, and shows at most 10 rows. Each view leaves three rows free for the Pi footer. Commands that hold or can hold a checkout come first: unverified records, then `unknown`, then live commands. Finished commands follow, newest first. Each row shows the age of the command.
 
@@ -70,7 +72,7 @@ Type in `Search` to filter commands and pruned receipts. Search ignores case and
 
 Use the arrow keys or Page Up and Page Down to navigate matches. Press Tab to switch between search and configured list keys. Enter opens the selected command. Escape or Control+C closes the list without changes. If the terminal is too small, enlarge it to select a command.
 
-Select a command, then select `Show output`. A scrollable view in the editor area shows its saved status and a snapshot of the last 8192 output bytes. Its output area uses at most half of the terminal rows.
+Select a command, then select `Show output`. A scrollable view in the editor area shows its saved status, any runner log, and a snapshot of the last 8192 output bytes. Its output area uses at most half of the terminal rows.
 
 Use the arrow keys to scroll and the Page Up and Page Down keys to move one page. Use Escape, Enter, or Control+C to close the view without cancelling the command. The view uses your configured selection keys. Reopen it for a new snapshot.
 
@@ -86,13 +88,17 @@ Launch needs a free checkout. A writer keeps checkout admission until terminatio
 
 An incomplete command specification makes write admission and full-store lists wait for publication, with a bounded lock wait. A valid specification for another checkout needs no publication lock. If the specification stays missing, invalid, or unsafe, writes stay blocked. The extension preserves the record for inspection.
 
-Do not use interactive commands, remote jobs, detached processes, or commands that escape their process group. The runner controls ordinary descendants in its own group. Cancellation first requests termination, then uses a forced kill if necessary. It never signals a process from a saved process number. A disappeared pane or screen text cannot prove completion.
+Do not use interactive commands, remote jobs, detached processes, or commands that escape their process group. The runner controls ordinary descendants in its own group. Cancellation first requests termination, then uses a forced kill if necessary. It never signals a process from a saved process number. A disappeared pane or screen text cannot prove completion of a claimed runner.
 
 ### Stuck command recovery
 
 In `/commands`, first select `Cancel and recheck` or `Recheck proof`. Cancellation asks the live runner to stop its own child group. A recheck releases protection only when saved records prove completion. Neither action starts another command or signals a saved process number.
 
-A runner fault does not need this recovery when termination is proved. The runner stops its command group, then saves `failed` with a fault name such as `runner_control_EIO`. The name gives the runner stage and the system error code. Pi then releases the checkout at its next check, about one second later. The runner pane shows the full error message. A failed heartbeat write does not stop a command.
+A runner fault does not need this recovery when termination is proved. The runner stops its command group, then saves `failed` with a fault name such as `runner_control_EIO`. The name gives the runner stage and the system error code. Pi then releases the checkout at its next check, about one second later. The runner log, `runner.log` in the job directory, keeps the full error message. A failed heartbeat write does not stop a command.
+
+A runner that never starts does not need this recovery either. If a dispatched job has no runner claim after 10 seconds, Pi asks Herdr for its pane. Only Herdr's `pane_not_found` answer counts. Pi then saves `failed` with `runner_not_started` in the one-time claim file. From that point, no runner can claim the job or start its shell, so Pi releases the checkout.
+
+A live pane, a Herdr error, or no answer keeps the job `unknown`. Read `runnerLog` in status or `/commands` for the cause, for example a module that did not load.
 
 If termination remains unproved, read the warning. Select `Yes` only if you accept the risk and want to release protection.
 
@@ -264,11 +270,15 @@ A typed transport error can prove that dispatch did not occur. The extension sav
 
 A cancelled request before dispatch records `cancelled`; another proved non-dispatch records `failed`. A duplicate call returns the saved job, not a new launch. An error after dispatch, an untyped error, or conflicting records cannot supply this proof.
 
+Herdr starts the runner through `/bin/sh`, which appends the runner's standard output and error to the private `runner.log`. The pane closes when the runner exits, so this log keeps a failure that happens before the claim. A dispatched job without a claim whose pane Herdr reports as absent gets the same kind of exclusive terminal proof, `runner_not_started`.
+
 ```mermaid
 flowchart LR
     A[Save specification] --> B[Request dispatch once]
     B --> C[Proved non-dispatch]
     C --> D[Save exclusive terminal proof]
+    B --> H[Dispatched, no claim, pane absent]
+    H --> D
     B --> E[Runner claim or unknown dispatch]
     E --> F[Require runner termination proof]
     D --> G[Release ownership]
@@ -378,13 +388,15 @@ Side threads select the first authenticated viable route before launch. Titles u
 
 ## State and storage
 
-Command records are private generated state under `~/.pi/agent/config/pi-herdr-tools/commands/`, outside transcripts. Each job keeps its immutable specification, runner claim, terminal identities, log, cancellation control, completion, and delivery record. The command text and output can contain secrets; do not share this directory. Logs stay readable after completion until they are pruned, and stop at the output limit. Records and tabs are not removed automatically.
+Command records are private generated state under `~/.pi/agent/config/pi-herdr-tools/commands/`, outside transcripts. Each job keeps its immutable specification, runner claim, terminal identities, output log, runner log, cancellation control, completion, and delivery record. The command text and output can contain secrets; do not share this directory. Output logs stay readable after completion until they are pruned, and stop at the output limit. Pruning keeps the runner log. Records and tabs are not removed automatically.
 
 The record limit does not authorize output deletion. Use `/commands` to inspect verified finished commands and explicitly accept the warned output loss before pruning. Only the `pruneAfterDays` age policy deletes delivered output without that confirmation. Never delete active, unknown, or malformed state to permit another launch.
 
 Write admission checks only jobs in the exact target checkout set. Startup and periodic recovery check the current checkout. Removal checks its target checkout, including read jobs.
 
 A valid immutable specification can exclude a foreign job without its mutable-state lock. A busy foreign job does not block these checks. Completion still requires a locked, validated read. Full-store lists and launch-limit checks still inspect all jobs. While the global store lock is held, a busy job lock makes launch or removal fail without a long retry. No record is skipped, and global capacity limits still apply.
+
+A launch waits up to about 10 seconds for the store lock itself, so parallel launches do not fail on each other.
 
 Malformed state is preserved and blocks writes in the matching checkout. An unreadable or invalid specification blocks all checkout checks because its scope is unknown. A named pipe in command state or output is refused without waiting for a writer. The file is preserved. Repair requires inspection of the original files and actual owned processes.
 
@@ -419,9 +431,10 @@ Clones are separate session files in the Pi-selected session directory. Each con
 | Failure | Recovery |
 | --- | --- |
 | Unknown command ownership | Inspect `/commands` and the private state directory. Cancellation is a request, not proof of termination. Do not retry the command or delete its state. |
-| Runner fault: `failed` with `runner_<stage>_<code>` | The runner stopped the command after its own error, and termination is proved. The checkout is free. Read the runner pane for the error message. The command can have stopped in the middle of its work; inspect its output before a new launch. |
+| Runner fault: `failed` with `runner_<stage>_<code>` | The runner stopped the command after its own error, and termination is proved. The checkout is free. Read `runnerLog` in status or `/commands` for the error message. The command can have stopped in the middle of its work; inspect its output before a new launch. |
 | Recovery or delivery warning | The first three distinct warnings can identify a job, a state-file stage, and a fixed error category. One generic warning covers further failures or missing safe context. Warnings do not include commands, tokens, or exception text. Inspect the named job; do not delete unknown state. |
 | Proved non-dispatch | Inspect the saved failed or cancelled result. The command did not start. Any later launch requires a new explicit decision. |
+| Runner not started: `failed` with `runner_not_started` | The runner pane closed before the runner claimed the job, and no shell can start later. The checkout is free. Read `runnerLog` for the cause, and repair it before a new launch. |
 | Command runtime or output limit | Inspect the bounded log and error status. Any later launch is a new explicit decision. |
 | Definite clone-tab creation failure | The clone file is removed. Cleanup errors name any remaining file. |
 | Worktree creation or pre-launch extra-tab failure | No clone session exists yet. |
