@@ -310,7 +310,7 @@ test("serializes manual refreshes and marks readings stale on time", async (t) =
 	const pending = [h.command("refresh"), h.command("refresh")];
 	assert.equal(complete.length, 1);
 	complete[0]({ code: 0, stdout: JSON.stringify(payload) });
-	for (let i = 0; i < 50 && complete.length < 2; i++) await tick();
+	await pending[0];
 	assert.equal(complete.length, 2);
 	complete[1]({ code: 0, stdout: JSON.stringify(payload) }); await Promise.all(pending);
 	h.events.get("session_shutdown")!({}, h.ctx);
