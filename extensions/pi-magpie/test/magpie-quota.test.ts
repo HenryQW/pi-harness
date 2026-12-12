@@ -290,7 +290,7 @@ test("does not substitute an older account when the latest matching record has n
 	h.events.get("session_shutdown")!({}, h.ctx);
 });
 
-test("serializes manual refreshes and marks readings stale on time", async (t) => {
+test("serializes manual refreshes and marks readings stale on time", { timeout: 5_000 }, async (t) => {
 	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
 	t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
 		const url = new URL(String(input));
@@ -299,9 +299,14 @@ test("serializes manual refreshes and marks readings stale on time", async (t) =
 		return Response.json({ total: 1, rows: [{ route_id: 123, session: sessionKey("pi-session"), provider: "codex", model: "gpt", status: 200, providerAccount: "one" }] });
 	});
 	const complete: ((value: object) => void)[] = [];
+	let signalSecondStarted!: () => void;
+	const secondStarted = new Promise<void>((resolve) => { signalSecondStarted = resolve; });
 	const h = harness(async (_: string, args: string[]) => args[0] === "status"
 		? { code: 0, stdout: JSON.stringify({ running: true, url: "http://127.0.0.1:3425" }) }
-		: new Promise((resolve) => { complete.push(resolve); }));
+		: new Promise((resolve) => {
+			complete.push(resolve);
+			if (complete.length === 2) signalSecondStarted();
+		}));
 	h.events.get("session_start")!({}, h.ctx); await h.command(""); await tick(); await tick();
 	assert.match(h.statuses.at(-1)!, /5h 12% remaining/);
 	assert.doesNotMatch(h.statuses.at(-1)!, /stale/);
@@ -310,9 +315,10 @@ test("serializes manual refreshes and marks readings stale on time", async (t) =
 	const pending = [h.command("refresh"), h.command("refresh")];
 	assert.equal(complete.length, 1);
 	complete[0]({ code: 0, stdout: JSON.stringify(payload) });
-	for (let i = 0; i < 50 && complete.length < 2; i++) await tick();
-	assert.equal(complete.length, 2);
+	// The first refresh awaits warning-state I/O before the next command can start.
+	await secondStarted;
 	complete[1]({ code: 0, stdout: JSON.stringify(payload) }); await Promise.all(pending);
+	assert.equal(complete.length, 2);
 	h.events.get("session_shutdown")!({}, h.ctx);
 });
 
