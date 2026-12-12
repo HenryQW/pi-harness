@@ -76,7 +76,8 @@ export class NativeTerminal {
 			const echoReady = `PI_ECHO_${randomBytes(24).toString("hex")}`;
 			if (signal?.aborted) throw new Error("The approval request was cancelled.");
 			const echoCheck = this.#receive(child, Buffer.from(`${echoReady}\n`), signal, true, deadline);
-			child.stdin.write(`/bin/stty -echo -onlcr && printf '${echoReady}\\n'\n`, (error) => { if (error) this.#disconnected(child); });
+			// An interactive shell's job control can print setpgid errors into the command output.
+			child.stdin.write(`set +m; /bin/stty -echo -onlcr && printf '${echoReady}\\n'\n`, (error) => { if (error) this.#disconnected(child); });
 			await echoCheck;
 			const marker = `PI_END_${randomBytes(24).toString("hex")}`;
 			const begin = `PI_BEGIN_${randomBytes(24).toString("hex")}\n`;
