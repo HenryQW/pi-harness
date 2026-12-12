@@ -18,6 +18,9 @@ export function validTarget(target: string): boolean {
 
 export const desktopCheck = '[ "$(/usr/bin/id -u)" != 0 ] && [ "$(/usr/bin/id -u)" = "$(/usr/bin/stat -f %u /dev/console)" ] || exit 1';
 
+const ptyRelay = `import os,pty,select,sys\npid,fd=pty.fork()\nif pid == 0: os.execl('/bin/sh','sh','-c',sys.argv[1])\nwhile True:\n r,_,_=select.select([0,fd],[],[])\n for source in r:\n  try: data=os.read(source,65536)\n  except OSError: sys.exit(0)\n  if not data: sys.exit(0)\n  os.write(fd if source == 0 else 1,data)`;
+const lockedMessage = "The Approval Mac is locked. Unlock it or choose another Mac.";
+
 export class NativeTerminal {
 	#child: ChildProcessWithoutNullStreams | undefined;
 	#route = "";
@@ -53,14 +56,15 @@ export class NativeTerminal {
 			if (!this.#child) {
 				const ready = `PI_READY_${randomBytes(24).toString("hex")}`;
 				const command = `/bin/stty -echo -onlcr || exit 1; PS1= PS2= ENV=/dev/null; export PS1 PS2 ENV; printf '${ready}\\n'; exec /bin/sh -s`;
-				const child = childProcess.spawn("/usr/bin/ssh", ["-ttax", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-					"-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
-					"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ForkAfterAuthentication=no",
-					"-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
-					"--", target, command], { stdio: "pipe" });
+				const child = target === "local"
+					? childProcess.spawn("/usr/bin/python3", ["-I", "-c", ptyRelay, command], { stdio: "pipe" })
+					: childProcess.spawn("/usr/bin/ssh", ["-ttax", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+						"-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
+						"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ForkAfterAuthentication=no",
+						"-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+						"--", target, command], { stdio: "pipe" });
 				this.#child = child;
 				process.once("exit", this.#onExit);
-				// SSH diagnostics and terminal output are never exposed on failure.
 				child.stderr.resume();
 				child.stdin.on("error", () => this.#disconnected(child));
 				child.on("error", () => this.#disconnected(child));
@@ -72,7 +76,8 @@ export class NativeTerminal {
 			const echoReady = `PI_ECHO_${randomBytes(24).toString("hex")}`;
 			if (signal?.aborted) throw new Error("The approval request was cancelled.");
 			const echoCheck = this.#receive(child, Buffer.from(`${echoReady}\n`), signal, true, deadline);
-			child.stdin.write(`/bin/stty -echo -onlcr && printf '${echoReady}\\n'\n`, (error) => { if (error) this.#disconnected(child); });
+			// An interactive shell's job control can print setpgid errors into the command output.
+			child.stdin.write(`set +m; /bin/stty -echo -onlcr && printf '${echoReady}\\n'\n`, (error) => { if (error) this.#disconnected(child); });
 			await echoCheck;
 			const marker = `PI_END_${randomBytes(24).toString("hex")}`;
 			const begin = `PI_BEGIN_${randomBytes(24).toString("hex")}\n`;
@@ -85,12 +90,12 @@ export class NativeTerminal {
 					(error) => { if (error) this.#disconnected(child); });
 				await received;
 			}
-			// The subshell retains the SSH terminal as stdin for desktop authentication.
-			const command = `printf '${begin.replace("\n", "\\n")}'; ( ` +
+			const command = `printf '${begin.replace("\n", "\\n")}'; __pi_status=1; if ( ` +
 				`${desktopCheck}; ` +
-				`[ "$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice | /usr/bin/awk -F '\"' '$2 == \"IOPlatformUUID\" {print $4}' | /usr/bin/tr '[:upper:]' '[:lower:]')" = '${identity.toLowerCase()}' ] || exit 1; ` +
-				`eval "$(printf '%s' "$__pi_script" | /usr/bin/base64 -D)" ) 2>/dev/null; ` +
-				`__pi_status=$?; unset __pi_script; printf '\\n${marker}:%s\\n' "$__pi_status"\n`;
+				`[ "$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice | /usr/bin/awk -F '\"' '$2 == \"IOPlatformUUID\" {print $4}' | /usr/bin/tr '[:upper:]' '[:lower:]')" = '${identity.toLowerCase()}' ] || exit 1 ) 2>/dev/null; then ` +
+				`if /usr/sbin/ioreg -n Root -d1 -a 2>/dev/null | /usr/bin/grep -A1 CGSSessionScreenIsLocked | /usr/bin/grep -q '<true/>'; then __pi_status=locked; ` +
+				`else ( eval "$(printf '%s' "$__pi_script" | /usr/bin/base64 -D)" ) 2>/dev/null; __pi_status=$?; fi; fi; ` +
+				`unset __pi_script; printf '\\n${marker}:%s\\n' "$__pi_status"\n`;
 			if (signal?.aborted) throw new Error("The approval request was cancelled.");
 			const result = this.#receive(child, Buffer.from(`\n${marker}:`), signal, false, deadline, Buffer.from(begin));
 			child.stdin.write(command, (error) => { if (error) this.#disconnected(child); });
@@ -102,7 +107,7 @@ export class NativeTerminal {
 			this.close();
 			const messages = ["The approval request was cancelled.", "The approval terminal disconnected.",
 				"The approval terminal timed out.", "The approval terminal output exceeded the limit.",
-				"The approval request failed. Check the selected Mac and desktop approval."];
+				"The approval request failed. Check the selected Mac and desktop approval.", lockedMessage];
 			throw new Error(error instanceof Error && messages.includes(error.message) ? error.message : "The approval terminal failed.");
 		} finally {
 			this.#busy = false;
@@ -140,6 +145,7 @@ export class NativeTerminal {
 				const end = data.indexOf(10, at + marker.length);
 				if (end < 0) return;
 				const status = data.subarray(at + marker.length, end).toString("ascii");
+				if (status === "locked") return finish(lockedMessage);
 				if (status !== "0") return finish("The approval request failed. Check the selected Mac and desktop approval.");
 				if (at > outputLimit) return finish("The approval terminal output exceeded the limit.");
 				finish(undefined, data.subarray(0, at).toString("utf8"));
