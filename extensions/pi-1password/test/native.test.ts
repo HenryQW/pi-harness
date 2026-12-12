@@ -7,10 +7,10 @@ import { NativeTerminal } from "../src/native.ts";
 
 const identity = "01234567-89ab-cdef-0123-456789abcdef";
 
-function simulatedSsh(options: { echo?: boolean; status?: number; output?: string; hang?: boolean; huge?: boolean } = {}) {
-	const processes: { args: string[]; input: string[]; killed: boolean }[] = [];
-	const spawn = mock.method(childProcess, "spawn", ((_file: string, args: string[]) => {
-		const state = { args, input: [] as string[], killed: false };
+function simulatedSsh(options: { echo?: boolean; status?: number | string; output?: string; hang?: boolean; huge?: boolean } = {}) {
+	const processes: { file: string; args: string[]; input: string[]; killed: boolean }[] = [];
+	const spawn = mock.method(childProcess, "spawn", ((file: string, args: string[]) => {
+		const state = { file, args, input: [] as string[], killed: false };
 		processes.push(state);
 		const child = new EventEmitter() as EventEmitter & { stdin: Writable; stdout: PassThrough; stderr: PassThrough; kill: () => boolean };
 		child.stdout = new PassThrough();
@@ -92,6 +92,35 @@ test("sanitizes failure and closes on bad status or oversized output", async (t)
 	t.after(() => mock.restoreAll());
 });
 
+test("reports a locked Mac without running the script", async (t) => {
+	const { processes } = simulatedSsh({ status: "locked", output: "secret" });
+	t.after(() => mock.restoreAll());
+	const terminal = new NativeTerminal();
+	const started = performance.now();
+	await assert.rejects(terminal.run("mac", identity, "printf secret"),
+		(error: Error) => error.message === "The Approval Mac is locked. Unlock it or choose another Mac.");
+	const elapsed = performance.now() - started;
+	t.diagnostic(`lock rejection after ${elapsed.toFixed(1)} ms`);
+	assert.ok(elapsed < 2000);
+	assert.equal(processes[0].killed, true);
+	const command = processes[0].input.find((line) => line.includes("PI_BEGIN_"))!;
+	assert.match(command, /IOPlatformUUID.*CGSSessionScreenIsLocked.*base64 -D/);
+	assert.doesNotMatch(command, /printf secret/);
+});
+
+test("runs the local route through a pseudo-terminal relay, not SSH", async (t) => {
+	const { processes } = simulatedSsh();
+	t.after(() => mock.restoreAll());
+	const terminal = new NativeTerminal();
+	t.after(() => terminal.close());
+	assert.equal(await terminal.run("local", identity, "printf first"), "result");
+	assert.equal(await terminal.run("local", identity, "printf second"), "result");
+	assert.equal(processes.length, 1);
+	assert.equal(processes[0].file, "/usr/bin/python3");
+	assert.ok(processes[0].args.includes("-I"));
+	assert.match(processes[0].args.at(-1)!, /stty -echo -onlcr/);
+});
+
 test("an echoed echo-check never submits the command", async (t) => {
 	const { processes } = simulatedSsh({ echo: true });
 	t.after(() => mock.restoreAll());
@@ -127,19 +156,18 @@ test("closes an idle terminal after ten minutes", async (t) => {
 });
 
 test("runs through a local macOS pseudo-terminal and rejects the wrong Mac", { skip: process.platform !== "darwin" }, async (t) => {
-	const realSpawn = childProcess.spawn;
 	const hardware = childProcess.execFileSync("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], { encoding: "utf8" })
 		.match(/"IOPlatformUUID"\s*=\s*"([a-f\d-]+)"/i)?.[1];
 	const consoleUid = childProcess.execFileSync("/usr/bin/stat", ["-f", "%u", "/dev/console"], { encoding: "utf8" }).trim();
-	if (!hardware || consoleUid !== String(process.getuid?.()) || consoleUid === "0") return t.skip("No matching desktop login.");
-	const pty = `import os,pty,select,sys\npid,fd=pty.fork()\nif pid == 0: os.execl('/bin/sh','sh','-c',sys.argv[1])\nwhile True:\n r,_,_=select.select([0,fd],[],[])\n for source in r:\n  try: data=os.read(source,65536)\n  except OSError: sys.exit(0)\n  if not data: sys.exit(0)\n  os.write(fd if source == 0 else 1,data)`;
-	mock.method(childProcess, "spawn", ((_file: string, args: string[]) =>
-		realSpawn("python3", ["-c", pty, args.at(-1)!], { stdio: "pipe" })) as unknown as typeof childProcess.spawn);
-	t.after(() => mock.restoreAll());
+	const locked = /CGSSessionScreenIsLocked<\/key>\s*<true\/>/.test(childProcess.execFileSync("/usr/sbin/ioreg", ["-n", "Root", "-d1", "-a"], { encoding: "utf8" }));
+	if (!hardware || consoleUid !== String(process.getuid?.()) || consoleUid === "0" || locked) return t.skip("No matching unlocked desktop login.");
 	const terminal = new NativeTerminal();
 	t.after(() => terminal.close());
 	assert.equal(await terminal.run("local", hardware, "printf 'hello\\nworld'"), "hello\nworld");
 	assert.equal(await terminal.run("local", hardware, "printf again"), "again");
+	const tty = await terminal.run("local", hardware, "/usr/bin/tty");
+	assert.match(tty, /^\/dev\/tty/);
+	assert.equal(await terminal.run("local", hardware, "/usr/bin/tty"), tty);
 	assert.equal(await terminal.run("local", hardware, `# ${"x".repeat(12000)}\nprintf large`), "large");
 	await assert.rejects(terminal.run("local", identity, "printf secret"), (error: Error) => !error.message.includes("secret"));
 });
