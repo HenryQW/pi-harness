@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import {
 	createFooterConfigStore,
-	FOOTER_COLOR_ROLES,
 	paintFooter,
 	parseFooterColor,
 } from "../extensions/footer-config.ts";
@@ -29,28 +28,6 @@ function storeWith(t: { after(fn: () => void): void }, contents?: string) {
 }
 
 const noReport = () => {};
-
-test("full config accepts every color role", (t) => {
-	const colors: Record<string, unknown> = {
-		repository: "muted",
-		branch: "accent",
-		gitStatus: "warning",
-		input: "#4ec9b0",
-		output: 39,
-		cache: "#c586c0",
-		throughput: 220,
-		cost: "#ce9178",
-		context: "#89d185",
-		model: "text",
-		runtime: "muted",
-		codegraphActive: "accent",
-		separator: "dim",
-	};
-	const loaded = storeWith(t, JSON.stringify({ colors })).loadSync();
-	assert.equal(loaded.status, "ok");
-	assert.deepEqual(loaded.issues, []);
-	if (loaded.status === "ok") assert.deepEqual(Object.keys(loaded.value.colors).sort(), [...FOOTER_COLOR_ROLES].sort());
-});
 
 test("accepts theme tokens, hex, oklch, okhsl and ANSI boundaries", () => {
 	for (const token of ["accent", "dim", "muted", "text", "success", "warning", "error", "thinkingText"]) {

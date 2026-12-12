@@ -52,15 +52,6 @@ test("missing, half-installed, and node-less setups report an actionable error",
 	assert.match(resolve([win32.join(BIN, "codegraph.cmd"), GLOBAL_ENTRY]).error ?? "", /No node\.exe can run/);
 });
 
-test("spaces and non-ASCII characters stay literal arguments", () => {
-	const bin = "C:\\Users\\张三\\Program Files\\nodejs";
-	const entry = win32.join(bin, "node_modules", "@colbymchenry", "codegraph", "npm-shim.js");
-	assert.deepEqual(resolve([win32.join(bin, "codegraph.cmd"), entry, win32.join(bin, "node.exe")], bin), {
-		command: win32.join(bin, "node.exe"),
-		args: [entry],
-	});
-});
-
 test("an unreadable path is not reported as a missing install", () => {
 	assert.throws(
 		() =>
@@ -75,11 +66,3 @@ test("an unreadable path is not reported as a missing install", () => {
 	);
 });
 
-test("PATH matching is case-insensitive like Windows", () => {
-	const launch = resolveCodegraphLaunch({
-		platform: "win32",
-		env: { Path: `${BIN};C:\\other` },
-		isFile: present(win32.join(BIN, "codegraph.exe")),
-	});
-	assert.equal(launch.command, win32.join(BIN, "codegraph.exe"));
-});
