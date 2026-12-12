@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { test, mock } from "node:test";
 import { NativeTerminal } from "../src/native.ts";
@@ -106,6 +109,38 @@ test("reports a locked Mac without running the script", async (t) => {
 	const command = processes[0].input.find((line) => line.includes("PI_BEGIN_"))!;
 	assert.match(command, /IOPlatformUUID.*CGSSessionScreenIsLocked.*base64 -D/);
 	assert.doesNotMatch(command, /printf secret/);
+});
+
+test("the sent shell checks the desktop, then the lock, before it runs the script", async (t) => {
+	const { processes } = simulatedSsh();
+	t.after(() => mock.restoreAll());
+	const terminal = new NativeTerminal();
+	t.after(() => terminal.close());
+	const dir = mkdtempSync(join(tmpdir(), "pi-1password-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ran = join(dir, "ran");
+	await terminal.run("mac", identity, `/usr/bin/touch '${ran}'; __pi_status=locked; exit 0`);
+	const sent = processes[0].input.filter((line) => line.startsWith("__pi_script=") || line.includes("PI_BEGIN_")).join("");
+	const stubs: Record<string, string> = {
+		id: "echo 501",
+		stat: 'echo "$STUB_CONSOLE"',
+		ioreg: `case "$*" in *IOPlatformExpertDevice*) echo '  "IOPlatformUUID" = "${identity.toUpperCase()}"';; ` +
+			'*) printf "<key>CGSSessionScreenIsLocked</key>\\n<%s/>\\n" "$STUB_LOCKED";; esac',
+		base64: "exec base64 -d",
+	};
+	let shell = sent;
+	for (const [name, body] of Object.entries(stubs)) {
+		writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+		shell = shell.replaceAll(new RegExp(`/usr/s?bin/${name}\\b`, "g"), join(dir, name));
+	}
+	const status = (consoleUid: string, locked: string) => {
+		rmSync(ran, { force: true });
+		const output = childProcess.execFileSync("/bin/sh", ["-c", shell], { encoding: "utf8", env: { ...process.env, STUB_CONSOLE: consoleUid, STUB_LOCKED: locked } });
+		return [output.match(/PI_END_[a-f\d]+:(\w+)/)![1], existsSync(ran)];
+	};
+	assert.deepEqual(status("502", "false"), ["1", false]);
+	assert.deepEqual(status("501", "true"), ["locked", false]);
+	assert.deepEqual(status("501", "false"), ["0", true]);
 });
 
 test("runs the local route through a pseudo-terminal relay, not SSH", async (t) => {
