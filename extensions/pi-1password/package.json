@@ -10,6 +10,7 @@
   "scripts": {
     "test": "node --test test/*.test.ts orca/*.test.ts",
     "typecheck": "tsc --noEmit --allowJs --checkJs --allowImportingTsExtensions --target ES2023 --module NodeNext --moduleResolution NodeNext --skipLibCheck extensions/*.ts src/*.ts src/*.mjs test/*.test.ts",
+    "typecheck:orca": "orca plugin types . && tsc --noEmit --allowJs --allowImportingTsExtensions --target ES2023 --module NodeNext --moduleResolution NodeNext --skipLibCheck --types node,orca-worker --typeRoots .orca/types,../../node_modules/@types orca/*.ts",
     "pack:check": "npm pack --dry-run"
   },
   "peerDependencies": {

@@ -86,11 +86,19 @@ Lock 1Password to end its approvals. Exit Pi to close its SSH terminal.
 
 This folder is also an Orca plugin (`orca-plugin.json`). Its worker runs signed `op` in one local pseudo-terminal on the Approval Mac. One Touch ID then covers every Orca agent until 1Password's approval ends. It reuses the core in `src/` and does not change the Pi extension.
 
-The plugin has two roles. The **hub** is the Mac where the Orca agents run. It needs no configuration. A **poller** is a second Mac that asks the hub for requests. Load the same folder there as a development plugin, then run this command on the second Mac:
+The plugin has two roles. The **hub** is the Mac where the Orca agents run. A **poller** is a second Mac that asks the hub for requests. Load the same folder on both Macs as a development plugin. On the hub, name each poller by its host name:
+
+```bash
+orca plugin dev request local.op-approval config --data '{"role":"hub","pollers":["<second Mac name>"]}'
+```
+
+On the second Mac, name the hub by its saved Orca environment:
 
 ```bash
 orca plugin dev request local.op-approval config --data '{"role":"poller","hub":"<hub environment name>"}'
 ```
+
+A request has 105 s on the hub. The second Mac must take it in 5 s, and stops its own run after 90 s. When the agent gives up, the hub tells the second Mac, and the second Mac stops the run.
 
 The hub sends only the tool name and its input. The poller builds the `op` command itself and removes all fields except metadata before the answer leaves it.
 
@@ -105,7 +113,7 @@ No tool reads a secret value. Automatic uses a Mac only when your login is at it
 
 Otherwise a request fails at once. Choose a Mac in the panel to skip that check.
 
-Any caller that can reach the hub's Orca can call `approver.next` and `approver.done`. This includes the paired second Mac and any process of the same user on the hub. Such a caller can take a job, which names an operation, vault or action but holds no secret, and it can return a false answer. It cannot read the answer of another job, and it must have the job id to answer a job.
+The hub serves only the poller names in its config. This is a name check, not proof of identity: the Orca route does not identify the caller. Any caller that can reach the hub's Orca can use a listed name. It can then take that Mac's jobs and return a false answer. A job names an operation, vault or action and holds no secret. A caller cannot read the answer of another job, and it must have the job id to answer a job.
 
 Load the folder as a development plugin and approve its access. It asks to run a trusted worker, to use its own storage, and adds the panel and the `op-approval` MCP server. Orca starts the MCP server in the agent's folder, so the manifest carries the relay inline as `node --input-type=module -e <one line>`. The readable source is `orca/mcp.mjs`. `node orca/build-manifest.mjs` joins its lines into the manifest, and a test checks that the manifest equals that output and runs the inline relay.
 
