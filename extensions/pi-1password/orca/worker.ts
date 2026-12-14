@@ -30,7 +30,7 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 		return typeof stored === "string" ? stored : "auto";
 	};
 
-	async function run<T>(script: string, field: Field, answer: (value: unknown) => T): Promise<T> {
+	async function run<T>(script: string, field: Field, signal: AbortSignal, answer: (value: unknown) => T): Promise<T> {
 		const job = { mac: self, kind: "run" as const };
 		let started = false;
 		try {
@@ -43,7 +43,10 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 			started = true;
 			pending.push(job);
 			orca.panels.post("pending", { mac: self });
-			const output = chain.then(() => terminal.run("local", here.identity, script));
+			const output = chain.then(() => {
+				signal.throwIfAborted();
+				return terminal.run("local", here.identity, script, signal);
+			});
 			chain = output.catch(() => undefined);
 			const result = answer(parseResponse(await output, field));
 			lastError = null;
@@ -60,20 +63,20 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 		}
 	}
 
-	orca.panels.handle("list", async (input) => {
+	orca.panels.handle("list", async (input, { signal }) => {
 		const list = parseListInput(input);
-		return run(listScript(list), "result", (rows) => ({ approvalMac: self, rows: metadata(list.operation, rows) }));
+		return run(listScript(list), "result", signal, (rows) => ({ approvalMac: self, rows: metadata(list.operation, rows) }));
 	});
-	orca.panels.handle("actions", async (input) => {
+	orca.panels.handle("actions", async (input, { signal }) => {
 		parseActionsInput(input);
-		return run(actionsScript(), "actions", (actions) => {
+		return run(actionsScript(), "actions", signal, (actions) => {
 			if (!Array.isArray(actions) || !actions.every(isActionName)) throw new Error("This Mac returned invalid action names.");
 			return { approvalMac: self, actions };
 		});
 	});
-	orca.panels.handle("action", async (input) => {
+	orca.panels.handle("action", async (input, { signal }) => {
 		const action = parseActionInput(input);
-		return run(actionsScript(action), "completed", (completed) => {
+		return run(actionsScript(action), "completed", signal, (completed) => {
 			if (completed !== true) throw new Error("The approved action did not complete.");
 			return { approvalMac: self, completed: true };
 		});

@@ -27,7 +27,7 @@ function host(t: TestContext, terminal = new NativeTerminal(), signals?: () => P
 		},
 	} as unknown as Parameters<typeof activate>[0];
 	activate(orca, terminal, read, self);
-	const call = (name: string, input?: unknown) => handlers.get(name)!(input, { panel: { id: "p", surface: "panel", contributionId: "op-approval" }, signal: new AbortController().signal });
+	const call = (name: string, input?: unknown, signal = new AbortController().signal) => handlers.get(name)!(input, { panel: { id: "p", surface: "panel", contributionId: "op-approval" }, signal });
 	return { call, store, posts, here, read };
 }
 
@@ -108,6 +108,25 @@ test("auto fails at once on a locked Mac, keeps the error, and a later success c
 	store.set("mode", "other-mac");
 	await assert.rejects(call("actions", null), { code: "conflict" });
 	assert.equal(run.mock.callCount(), 2);
+});
+
+test("a queued request whose caller gave up never starts, and a lone request runs with its signal", async (t) => {
+	let release!: () => void;
+	const first = new Promise<void>((resolve) => { release = resolve; });
+	const terminal = new NativeTerminal();
+	const run = t.mock.method(terminal, "run", async () => { await first; return JSON.stringify({ completed: true }); });
+	const { call } = host(t, terminal);
+	const alone = new AbortController();
+	const running = call("action", { action: "check-service" }, alone.signal);
+	const caller = new AbortController();
+	const queued = call("action", { action: "check-service" }, caller.signal);
+	await new Promise((resolve) => setImmediate(resolve));
+	caller.abort();
+	release();
+	assert.deepEqual(await running, { approvalMac: self, completed: true });
+	await assert.rejects(queued);
+	assert.equal(run.mock.callCount(), 1);
+	assert.equal(run.mock.calls[0].arguments[3], alone.signal);
 });
 
 function unlockedConsoleLogin(): boolean {
