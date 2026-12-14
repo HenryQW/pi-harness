@@ -3,7 +3,7 @@ import type { Pick, Presence } from "./presence.ts";
 
 export type ListInput = { operation: "vaults" | "items"; account?: string; vault?: string };
 export type Field = "result" | "actions" | "completed";
-export type Config = { role: "hub" } | { role: "poller"; hub: string };
+export type Config = { role: "hub"; pollers: string[] } | { role: "poller"; hub: string };
 export type Request = { tool: "list"; input: ListInput } | { tool: "actions"; input: Record<string, never> } | { tool: "action"; input: { action: string } };
 export type RawRequest = { tool: string; input: unknown };
 export type Job<R = Request> = { id: string; kind: "presence" } | { id: string; kind: "run"; request: R };
@@ -43,9 +43,13 @@ function hasKeys(value: unknown, keys: string[]): value is Record<string, unknow
 const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
 
 export function parseConfig(input: unknown): Config {
-	if (hasKeys(input, ["role"]) && input.role === "hub") return { role: "hub" };
+	if (hasKeys(input, ["role"]) && input.role === "hub") return { role: "hub", pollers: [] };
+	if (hasKeys(input, ["role", "pollers"]) && input.role === "hub" && Array.isArray(input.pollers) && input.pollers.length <= 8 &&
+		input.pollers.every((mac) => typeof mac === "string" && macName.test(mac)) && new Set(input.pollers).size === input.pollers.length) {
+		return { role: "hub", pollers: input.pollers as string[] };
+	}
 	if (hasKeys(input, ["role", "hub"]) && input.role === "poller" && typeof input.hub === "string" && hubName.test(input.hub)) return { role: "poller", hub: input.hub };
-	throw fail('Send {"role":"hub"}, or {"role":"poller","hub":"<Orca environment name>"}.', "invalid_params");
+	throw fail('Send {"role":"hub","pollers":["<Mac name>"]}, or {"role":"poller","hub":"<Orca environment name>"}.', "invalid_params");
 }
 
 export function parseMacName(value: unknown): string {
@@ -131,4 +135,14 @@ export function parseResponse(output: string, field: Field): unknown {
 		throw new Error("The Approval Mac returned an invalid 1Password response.");
 	}
 	return response[field];
+}
+
+export function parseWatch(input: unknown): { id: string } {
+	if (!hasKeys(input, ["id"]) || !isText(input.id, 36) || !uuid.test(input.id)) throw fail("Invalid job id.", "invalid_params");
+	return { id: input.id };
+}
+
+export function parseWatchAnswer(answer: unknown): boolean {
+	if (!hasKeys(answer, ["cancelled"]) || typeof answer.cancelled !== "boolean") throw new Error("The hub sent an invalid watch answer.");
+	return answer.cancelled;
 }

@@ -109,7 +109,7 @@
 
 			function draw(s) {
 				$('mode').textContent = s.mode === 'auto' ? 'Automatic' : 'Manual'
-				const macs = [s.self, ...Object.keys(s.remotes)]
+				const macs = [...new Set([s.self, ...(s.config.pollers ?? []), ...Object.keys(s.remotes)])]
 				if (s.mode !== 'auto' && !macs.includes(s.mode)) macs.push(s.mode)
 				$('options').replaceChildren(...['auto', ...macs].map((m) => {
 					const b = el('button', { type: 'button', textContent: m === 'auto' ? 'Automatic' : m === s.self ? `${m} (this Mac)` : m })

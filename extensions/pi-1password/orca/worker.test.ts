@@ -7,8 +7,8 @@ import test, { type TestContext } from "node:test";
 import { NativeTerminal } from "../src/native.ts";
 import { listScript } from "../src/operations.ts";
 import { type Presence, readSignals, type Signals } from "./presence.ts";
-import { parseResponse, type Status } from "./protocol.ts";
-import activate, { callHubCli, NEXT_HOLD_MS } from "./worker.ts";
+import { parseJob, parseResponse, type Status } from "./protocol.ts";
+import activate, { callHubCli, FORGET_MS, NEXT_HOLD_MS } from "./worker.ts";
 
 const identity = "01234567-89ab-cdef-0123-456789abcdef";
 const self = "this-mac";
@@ -17,6 +17,7 @@ const away: Presence = { console: "person", user: "person", locked: "yes", lid_c
 const present: Presence = { ...away, locked: "no" };
 const row = { id: "i1", title: "Login", category: "LOGIN", vault: { id: "v1", name: "Work" } };
 const items = { operation: "items", vault: "Work" };
+const hubConfig = { role: "hub", pollers: [remote] };
 
 type Options = { terminal?: NativeTerminal; signals?: () => Promise<Signals>; callHub?: Parameters<typeof activate>[4]; store?: Record<string, unknown> };
 
@@ -97,35 +98,35 @@ test("bad list and action input is refused before any process starts", async (t)
 	assert.equal(run.mock.callCount(), 0);
 });
 
-test("select accepts auto, this Mac or a known remote, and config refuses a bad hub name", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const { call, store, status } = host(t);
+test("select and approver.next accept only this Mac or a listed poller, and config refuses bad input", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { call, store } = host(t);
 	await assert.rejects(call("select", { mode: remote }), { code: "invalid_params" });
+	await assert.rejects(next(call), { code: "invalid_params", message: `${remote} is not a poller of this hub. Add it to the hub config.` });
 	await assert.rejects(call("select", { mode: "auto", extra: true }), { code: "invalid_params" });
 	assert.equal(store.has("mode"), false);
 	assert.deepEqual(await call("select", { mode: self }), { mode: self });
-	const waiting = next(call);
-	await flush();
-	assert.equal((await status()).remotes[remote].reachable, true);
-	assert.deepEqual(await call("select", { mode: remote }), { mode: remote });
-	assert.equal(store.get("mode"), remote);
-	await assert.rejects(call("select", { mode: "other-mac" }), { code: "invalid_params" });
-	assert.equal(store.get("mode"), remote);
-	t.mock.timers.tick(NEXT_HOLD_MS);
-	assert.deepEqual(await waiting, { job: null });
 
-	assert.deepEqual(await call("config", null), { role: "hub" });
+	assert.deepEqual(await call("config", null), { role: "hub", pollers: [] });
+	await assert.rejects(call("config", { role: "hub", pollers: ["-x"] }), { code: "invalid_params" });
+	await assert.rejects(call("config", { role: "hub", pollers: [remote, remote] }), { code: "invalid_params" });
 	await assert.rejects(call("config", { role: "poller", hub: "-hub-mac" }), { code: "invalid_params" });
 	await assert.rejects(call("config", { role: "poller", hub: "hub-mac", extra: true }), { code: "invalid_params" });
 	await assert.rejects(call("config", { role: "hub", hub: "hub-mac" }), { code: "invalid_params" });
 	assert.equal(store.has("config"), false);
+
+	assert.deepEqual(await call("config", hubConfig), hubConfig);
+	assert.deepEqual(await call("select", { mode: remote }), { mode: remote });
+	await assert.rejects(call("select", { mode: "other-mac" }), { code: "invalid_params" });
+	assert.equal(store.get("mode"), remote);
+	await assert.rejects(call("approver.next", { mac: self, presence: present }), { code: "invalid_params", message: `${self} is this Mac. Serve it from another Mac.` });
 });
 
 test("status names this Mac and its presence without running op", async (t) => {
 	const { terminal, run } = fakeTerminal(t, () => "{}");
 	const { status } = host(t, { terminal });
 	assert.deepEqual(await status(), {
-		self, config: { role: "hub" }, mode: "auto", here: { ...present, ips: "192.0.2.1," },
+		self, config: { role: "hub", pollers: [] }, mode: "auto", here: { ...present, ips: "192.0.2.1," },
 		auto: { mac: self, reason: `${self} is the only Mac in use.`, why: { [self]: "present" } },
 		lastError: null, remotes: {}, pending: [], link: null,
 	});
@@ -167,7 +168,10 @@ test("a queued request whose caller gave up never starts, and a lone request run
 	assert.deepEqual(await running, { approvalMac: self, completed: true });
 	await assert.rejects(queued);
 	assert.equal(run.mock.callCount(), 1);
-	assert.equal(run.mock.calls[0].arguments[3], alone.signal);
+	const passed = run.mock.calls[0].arguments[3] as AbortSignal;
+	assert.equal(passed.aborted, false);
+	alone.abort();
+	assert.equal(passed.aborted, true);
 });
 
 test("an answer with an extra key is refused", () => {
@@ -203,9 +207,9 @@ test("a failed lock read gives a fixed message and status still answers", async 
 });
 
 test("a hub sends the request, never a script, and filters the second Mac's answer", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
 	const { terminal, run } = fakeTerminal(t, () => "{}");
-	const { call, status } = host(t, { terminal, store: { mode: remote } });
+	const { call, status } = host(t, { terminal, store: { mode: remote, config: hubConfig } });
 	const listing = call("list", items);
 	const { job } = await next(call);
 	assert.deepEqual(job, { id: job!.id, kind: "run", request: { tool: "list", input: items } });
@@ -219,15 +223,16 @@ test("a hub sends the request, never a script, and filters the second Mac's answ
 });
 
 test("a poller runs only the script prepare builds and answers a bad job with an error", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
 	const { terminal, run } = fakeTerminal(t, () => JSON.stringify({ result: [{ ...row, secret: "test secret" }] }));
-	const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
+	const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"];
 	const queue: unknown[] = [
 		new Error("hub-mac did not answer."),
 		{ job: { id: ids[0], kind: "run", request: { tool: "list", input: items } } },
 		{ job: { id: ids[1], kind: "run", request: { tool: "read", input: {} } } },
 		{ job: { id: ids[2], kind: "run", request: { tool: "list", input: { operation: "read", reference: "op://v/i/f" } } } },
 		{ job: { id: ids[3], kind: "presence" } },
+		{ job: { id: ids[4], kind: "run", request: { tool: "action", input: { action: "--evil-value" } } } },
 	];
 	const calls: [string, string, unknown][] = [];
 	const callHub = async (hub: string, name: string, data: unknown) => {
@@ -254,17 +259,18 @@ test("a poller runs only the script prepare builds and answers a bad job with an
 		{ id: ids[1], error: "Unknown tool." },
 		{ id: ids[2], error: "This route supports vault lists and item lists." },
 		{ id: ids[3], presence },
+		{ id: ids[4], error: "Send only an approved 1Password action name." },
 	]);
 	assert.equal(run.mock.callCount(), 1);
 	assert.deepEqual(run.mock.calls[0].arguments.slice(0, 3), ["local", identity, listScript(items)]);
 	assert.equal((await status()).link?.ok, true);
-	assert.deepEqual(await call("config", { role: "hub" }), { role: "hub" });
+	assert.deepEqual(await call("config", { role: "hub" }), { role: "hub", pollers: [] });
 	assert.equal((await status()).link, null);
 });
 
 test("with no poller, a remote request fails at 5 s", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const { call } = host(t, { store: { mode: remote } });
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { call } = host(t, { store: { mode: remote, config: hubConfig } });
 	const listing = track(call("list", { operation: "vaults" }));
 	await flush();
 	t.mock.timers.tick(4999);
@@ -277,8 +283,8 @@ test("with no poller, a remote request fails at 5 s", async (t) => {
 });
 
 test("a taken job fails at 100 s, and a job queued behind a running one waits past 5 s", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const { call } = host(t, { store: { mode: remote } });
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { call } = host(t, { store: { mode: remote, config: hubConfig } });
 	const first = track(call("list", { operation: "vaults" }));
 	const { job } = await next(call);
 	t.mock.timers.tick(99_999);
@@ -304,8 +310,8 @@ test("a taken job fails at 100 s, and a job queued behind a running one waits pa
 });
 
 test("an aborted request leaves the queue at once", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const { call, status } = host(t, { store: { mode: remote } });
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { call, status } = host(t, { store: { mode: remote, config: hubConfig } });
 	const caller = new AbortController();
 	const listing = track(call("list", { operation: "vaults" }, caller.signal));
 	await flush();
@@ -322,9 +328,9 @@ test("an aborted request leaves the queue at once", async (t) => {
 });
 
 test("automatic asks a waiting poller for its presence and sends the run to it", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
 	const { terminal, run } = fakeTerminal(t, () => "{}");
-	const { call, status, here } = host(t, { terminal, signals: async () => ({ ...here, locked: "yes" }) });
+	const { call, status, here } = host(t, { terminal, signals: async () => ({ ...here, locked: "yes" }), store: { config: hubConfig } });
 	const waiting = next(call);
 	await flush();
 	const started = performance.now();
@@ -340,7 +346,142 @@ test("automatic asks a waiting poller for its presence and sends the run to it",
 	assert.deepEqual(await listing, { approvalMac: remote, rows: [{ id: "v1", name: "Vault" }] });
 	assert.ok(ms < 2000, `auto pick took ${ms} ms`);
 	assert.equal(run.mock.callCount(), 0);
-	assert.deepEqual((await status()).auto.why, { [self]: "locked", [remote]: "unreachable" });
+	assert.deepEqual((await status()).auto.why, { [self]: "locked", [remote]: "present" });
+});
+
+test("a poller between two jobs still gets the second job, and the hub sees it as reachable", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { call, status } = host(t, { store: { mode: remote, config: hubConfig } });
+	const first = call("list", { operation: "vaults" });
+	const taken = await next(call);
+	await call("approver.done", { id: taken.job!.id, output: JSON.stringify({ result: [] }) });
+	await first;
+	const second = track(call("list", { operation: "vaults" }));
+	await flush();
+	t.mock.timers.tick(7000);
+	await flush();
+	assert.equal(second.settled, false);
+	assert.equal((await status()).remotes[remote].reachable, true);
+	const again = await next(call);
+	assert.equal(again.job?.kind, "run");
+	await call("approver.done", { id: again.job!.id, output: JSON.stringify({ result: [] }) });
+	assert.deepEqual(await second.promise, { approvalMac: remote, rows: [] });
+});
+
+test("a request gets the hub's timeout at 105 s, before the relay limit", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { call } = host(t, { store: { mode: remote, config: hubConfig } });
+	const first = track(call("list", { operation: "vaults" }));
+	const second = track(call("list", { operation: "vaults" }));
+	const taken = await next(call);
+	t.mock.timers.tick(99_000);
+	await flush();
+	await call("approver.done", { id: taken.job!.id, output: JSON.stringify({ result: [] }) });
+	await first.promise;
+	t.mock.timers.tick(5_999);
+	await flush();
+	assert.equal(second.settled, false);
+	t.mock.timers.tick(1);
+	await flush();
+	assert.equal(second.settled, true);
+	await assert.rejects(second.promise, { code: "timeout", message: `${remote} gave no answer in 105 s.` });
+});
+
+test("an abort reaches a job that the poller took, and a finished job is not cancelled", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { call } = host(t, { store: { mode: remote, config: hubConfig } });
+	const caller = new AbortController();
+	const listing = track(call("list", { operation: "vaults" }, caller.signal));
+	const taken = await next(call);
+	const watch = track(call("approver.watch", { id: taken.job!.id }));
+	await flush();
+	assert.equal(watch.settled, false);
+	caller.abort();
+	assert.deepEqual(await watch.promise, { cancelled: true });
+	await assert.rejects(listing.promise, { name: "AbortError" });
+	await assert.rejects(call("approver.done", { id: taken.job!.id, output: "{}" }), { message: "Unknown job." });
+
+	const done = call("list", { operation: "vaults" });
+	const other = await next(call);
+	const quiet = call("approver.watch", { id: other.job!.id });
+	await call("approver.done", { id: other.job!.id, output: JSON.stringify({ result: [] }) });
+	assert.deepEqual(await quiet, { cancelled: false });
+	await done;
+	await assert.rejects(call("approver.watch", { id: "x" }), { code: "invalid_params" });
+});
+
+test("a poller stops the local run when the hub cancels the job", async (t) => {
+	const id = "11111111-1111-4111-8111-111111111111";
+	const terminal = new NativeTerminal();
+	let started!: () => void;
+	const running = new Promise<void>((resolve) => { started = resolve; });
+	const run = t.mock.method(terminal, "run", (_target: string, _identity: string, _script: string, signal?: AbortSignal) => {
+		started();
+		return new Promise<string>((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason)));
+	});
+	let sent = false;
+	const done: unknown[] = [];
+	const callHub = async (_hub: string, name: string, data: unknown) => {
+		if (name === "approver.next") {
+			if (sent) return new Promise(() => {});
+			sent = true;
+			return { job: { id, kind: "run", request: { tool: "action", input: { action: "check-service" } } } };
+		}
+		if (name === "approver.watch") return running.then(() => ({ cancelled: true }));
+		done.push(data);
+		return {};
+	};
+	host(t, { terminal, callHub, store: { config: { role: "poller", hub: "hub-mac" } } });
+	await flush();
+	assert.equal(run.mock.callCount(), 1);
+	assert.deepEqual(done, [{ id, error: "The request was cancelled on the hub." }]);
+});
+
+test("a job waits for the poller of its own Mac, and a Mac not seen for 10 min is forgotten", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { call, status } = host(t, { store: { mode: remote, config: { role: "hub", pollers: [remote, "third-mac"] } } });
+	const listing = call("list", { operation: "vaults" });
+	await flush();
+	const gone = new AbortController();
+	const wrong = call("approver.next", { mac: "third-mac", presence: present }, gone.signal);
+	await flush();
+	gone.abort();
+	assert.deepEqual(await wrong, { job: null });
+	const right = await next(call);
+	await call("approver.done", { id: right.job!.id, output: JSON.stringify({ result: [] }) });
+	await listing;
+	assert.deepEqual(Object.keys((await status()).remotes).sort(), [remote, "third-mac"]);
+	t.mock.timers.tick(FORGET_MS + 1);
+	assert.deepEqual((await status()).remotes, {});
+});
+
+test("in automatic, a failed lock read counts as locked", async (t) => {
+	const { terminal, run } = fakeTerminal(t, () => JSON.stringify({ result: [] }));
+	const { call, status } = host(t, { terminal, signals: async () => { throw new Error("no ioreg"); } });
+	await assert.rejects(call("list", { operation: "vaults" }), { code: "conflict" });
+	assert.deepEqual((await status()).auto.why, { [self]: "lock state could not be read" });
+	assert.equal(run.mock.callCount(), 0);
+});
+
+test("approver.done refuses a job that no poller took", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const id = "66666666-6666-4666-8666-666666666666";
+	t.mock.method(crypto, "randomUUID", () => id);
+	const { call } = host(t, { store: { mode: remote, config: hubConfig } });
+	const listing = track(call("list", { operation: "vaults" }));
+	await flush();
+	await assert.rejects(call("approver.done", { id, output: JSON.stringify({ result: [] }) }), { code: "invalid_params", message: "Unknown job." });
+	assert.equal(listing.settled, false);
+	t.mock.timers.tick(5000);
+	await assert.rejects(listing.promise, { code: "unavailable" });
+});
+
+test("a job from the hub with an extra key is refused", () => {
+	const id = "11111111-1111-4111-8111-111111111111";
+	assert.deepEqual(parseJob({ job: { id, kind: "presence" } }), { id, kind: "presence" });
+	assert.throws(() => parseJob({ job: { id, kind: "presence", script: "x" } }), /invalid job/);
+	assert.throws(() => parseJob({ job: null, extra: 1 }), /invalid job/);
+	assert.throws(() => parseJob({ job: { id, kind: "run", request: { tool: "list", input: {}, script: "x" } } }), /invalid job/);
 });
 
 test("the hub call goes through the orca command and keeps the request data out of its errors", async (t) => {
