@@ -155,6 +155,17 @@ test("concurrent requests run one at a time in the terminal", async (t) => {
 	assert.equal(most, 1);
 });
 
+test("a failed lock read gives a fixed message and status still answers", async (t) => {
+	const { terminal, run } = fakeTerminal(t, () => "{}");
+	const { call } = host(t, terminal, async () => { throw new Error("Command failed: /bin/sh -c echo console=..."); });
+	await assert.rejects(call("list", { operation: "vaults" }), { message: "This Mac's lock state could not be read." });
+	const status = await call("status") as { lastError: { message: string }; here: { locked: string }; auto: { mac: null } };
+	assert.equal(status.lastError.message, "This Mac's lock state could not be read.");
+	assert.equal(status.here.locked, "yes");
+	assert.equal(status.auto.mac, null);
+	assert.equal(run.mock.callCount(), 0);
+});
+
 function unlockedConsoleLogin(): boolean {
 	if (process.platform !== "darwin") return false;
 	const consoleUid = childProcess.execFileSync("/usr/bin/stat", ["-f", "%u", "/dev/console"], { encoding: "utf8" }).trim();

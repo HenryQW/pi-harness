@@ -25,6 +25,10 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 	let lastError: Status["lastError"] = null;
 	let chain: Promise<unknown> = Promise.resolve();
 
+	const presence = () => signals().catch(() => {
+		throw new Error("This Mac's lock state could not be read.");
+	});
+
 	const mode = async () => {
 		const stored = await orca.storage.get("mode");
 		return typeof stored === "string" ? stored : "auto";
@@ -36,7 +40,7 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 		try {
 			const selected = await mode();
 			if (selected !== "auto" && selected !== self) throw fail(`Choose auto or ${self} in the 1Password approval panel.`, "conflict");
-			const here = await signals();
+			const here = await presence();
 			if (selected === "auto" && !pickHere(self, here, user).mac) {
 				throw fail("No approval Mac is in use. Unlock this Mac, or choose it in the 1Password approval panel.", "conflict");
 			}
@@ -88,7 +92,10 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 		return selected;
 	});
 	orca.panels.handle("status", async (): Promise<Status> => {
-		const { identity: _, ...here } = await signals();
+		const { identity: _, ...here } = await presence().catch((error: Error) => {
+			lastError = { mac: self, message: error.message, at: Date.now() };
+			return parseSignals("");
+		});
 		return { self, mode: await mode(), here, auto: pickHere(self, here, user), lastError, remotes: {}, pending: [...pending] };
 	});
 }
