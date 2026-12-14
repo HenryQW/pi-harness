@@ -43,7 +43,7 @@ test("the manifest's MCP relay lists three tools and forwards a call to the plug
 	assert.deepEqual(list.result.tools.map((tool: { name: string }) => tool.name), ["list", "actions", "action"]);
 	const called = await request(3, "tools/call", { name: "list", arguments: { operation: "vaults" } });
 	assert.deepEqual(called.result, { content: [{ type: "text", text: '{"approvalMac":"this-mac","rows":[]}' }] });
-	assert.deepEqual(await argv(), ["plugin", "dev", "request", "local.op-approval", "list", "--data", '{"operation":"vaults"}', "--timeout-ms", "90000", "--json"]);
+	assert.deepEqual(await argv(), ["plugin", "dev", "request", "local.op-approval", "list", "--data", '{"operation":"vaults"}', "--timeout-ms", "90000", "--environment", "local", "--json"]);
 	assert.equal((await request(4, "tools/call", { name: "read", arguments: {} })).result.isError, true);
 	assert.equal((await request(5, "resources/list")).error.code, -32601);
 });

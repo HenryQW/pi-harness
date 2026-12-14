@@ -39,7 +39,7 @@ const content = (id, text, isError) => reply(id, { content: [{ type: "text", tex
 
 function call(id, name, args) {
 	if (!tools.some((tool) => tool.name === name)) return content(id, "Unknown tool.", true);
-	const command = ["plugin", "dev", "request", "local.op-approval", name, "--data", JSON.stringify(args ?? {}), "--timeout-ms", "90000", "--json"];
+	const command = ["plugin", "dev", "request", "local.op-approval", name, "--data", JSON.stringify(args ?? {}), "--timeout-ms", "90000", "--environment", "local", "--json"];
 	execFile("orca", command, { timeout: 100_000, maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
 		let answer;
 		try {
