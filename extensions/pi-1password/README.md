@@ -101,9 +101,11 @@ The hub sends only the tool name and its input. The poller builds the `op` comma
 | `action` | MCP tool | Run one previously authorized named action. Returns completion status only. |
 | 1Password approval | Orca panel | Choose Automatic or one Mac. See each Mac's presence, a waiting request, and the last failure. A poller also shows its link to the hub. |
 
-No tool reads a secret value. Automatic uses a Mac only when your login is at its console, the screen is unlocked and the lid is open. A Mac that another known Mac screen-shares into does not count. When more than one Mac is left, Automatic picks the Mac with the most recent input, but only if each other Mac is idle at least 60 s longer. Otherwise a request fails at once. Choose a Mac in the panel to skip that check.
+No tool reads a secret value. Automatic uses a Mac only when your login is at its console, the screen is unlocked and the lid is open. A Mac that another known Mac screen-shares into does not count. When more than one Mac is left, Automatic picks the Mac with the most recent input. Each other Mac must be idle at least 60 s longer.
 
-Any caller that can reach the hub's Orca can call `approver.next` and `approver.done`: the paired second Mac, or any process of the same user on the hub. Such a caller can take a job, which names an operation, vault or action but holds no secret, and it can return a false answer. It cannot read the answer of another job, and it must have the job id to answer a job.
+Otherwise a request fails at once. Choose a Mac in the panel to skip that check.
+
+Any caller that can reach the hub's Orca can call `approver.next` and `approver.done`. This includes the paired second Mac and any process of the same user on the hub. Such a caller can take a job, which names an operation, vault or action but holds no secret, and it can return a false answer. It cannot read the answer of another job, and it must have the job id to answer a job.
 
 Load the folder as a development plugin and approve its access. It asks to run a trusted worker, to use its own storage, and adds the panel and the `op-approval` MCP server. Orca starts the MCP server in the agent's folder, so the manifest carries the relay inline as `node --input-type=module -e <one line>`. The readable source is `orca/mcp.mjs`. `node orca/build-manifest.mjs` joins its lines into the manifest, and a test checks that the manifest equals that output and runs the inline relay.
 
