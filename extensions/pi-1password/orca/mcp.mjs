@@ -60,7 +60,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 	}
 	if (message?.id === undefined || message.id === null) return;
 	const { id, method, params } = message;
-	if (method === "initialize") return reply(id, { protocolVersion: params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "op-approval", version: "0.9.0" } });
+	if (method === "initialize") return reply(id, { protocolVersion: params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "op-approval", version: "0.10.0" } });
 	if (method === "ping") return reply(id, {});
 	if (method === "tools/list") return reply(id, { tools });
 	if (method === "tools/call") return call(id, params?.name, params?.arguments);
