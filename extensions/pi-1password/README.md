@@ -82,17 +82,9 @@ Ask Pi to discover the grant name and then run the action. A grant is not create
 
 Lock 1Password to end its approvals. Exit Pi to close its SSH terminal.
 
-## Flow
+### Orca agents
 
-![Remote approval flow. Pi opens or reuses an SSH pseudo-terminal on the selected Mac, checks its identity and console login, and runs signed native op.](./docs/on-demand-approval-flow.svg)
-
-For remote requests, Pi checks the selected Mac's hardware identity and console login. It uses platform commands and signed native `op` on the desktop Mac. The same SSH pseudo-terminal supports metadata lists and previously authorized actions. Pi closes the terminal after 10 minutes without a request or when Pi exits.
-
-1Password authorizes each account in the approval terminal separately. Authorization expires after 10 minutes of inactivity. It also expires 12 hours after the initial approval. Lock 1Password to revoke its approvals. [1Password approval rules](https://1password.dev/cli/app-integration-security/)
-
-## Orca agents
-
-This folder is also an Orca plugin (`orca-plugin.json`). Its worker runs signed `op` in one local pseudo-terminal on this Mac, so one Touch ID covers every Orca agent on this Mac until 1Password's approval ends. It reuses the core in `src/` and does not change the Pi extension.
+This folder is also an Orca plugin (`orca-plugin.json`). Its worker runs signed `op` in one local pseudo-terminal. One Touch ID then covers every Orca agent on this Mac until 1Password's approval ends. It reuses the core in `src/` and does not change the Pi extension.
 
 | Surface | Type | Purpose |
 | --- | --- | --- |
@@ -103,9 +95,19 @@ This folder is also an Orca plugin (`orca-plugin.json`). Its worker runs signed 
 
 No tool reads a secret value. Automatic picks this Mac only when its console login is yours, the screen is unlocked and the lid is open. Otherwise a request fails at once. Choose this Mac in the panel to skip that check.
 
-Load the folder as a development plugin and approve its access. It asks to run a trusted worker, to use its own storage, and adds the panel and the `op-approval` MCP server. Orca starts the MCP server in the agent's folder, so the manifest carries the relay inline as `node --input-type=module -e <one line>`. The readable source is [`orca/mcp.mjs`](./orca/mcp.mjs). `node orca/build-manifest.mjs` joins its lines into the manifest, and a test checks that the manifest equals that output and runs the inline relay. An Orca bot does not get the plugin's MCP servers; add `node <checkout>/extensions/pi-1password/orca/mcp.mjs` as a bot tool. The relay calls the worker with `orca plugin dev request`, which works only for a development plugin.
+Load the folder as a development plugin and approve its access. It asks to run a trusted worker, to use its own storage, and adds the panel and the `op-approval` MCP server. Orca starts the MCP server in the agent's folder, so the manifest carries the relay inline as `node --input-type=module -e <one line>`. The readable source is `orca/mcp.mjs`. `node orca/build-manifest.mjs` joins its lines into the manifest, and a test checks that the manifest equals that output and runs the inline relay.
+
+An Orca bot does not get the plugin's MCP servers; add `node <checkout>/extensions/pi-1password/orca/mcp.mjs` as a bot tool. The relay calls the worker with `orca plugin dev request`, which works only for a development plugin.
 
 The panel design and its tokens are in [`orca/DESIGN.md`](./orca/DESIGN.md).
+
+## Flow
+
+![Remote approval flow. Pi opens or reuses an SSH pseudo-terminal on the selected Mac, checks its identity and console login, and runs signed native op.](./docs/on-demand-approval-flow.svg)
+
+For remote requests, Pi checks the selected Mac's hardware identity and console login. It uses platform commands and signed native `op` on the desktop Mac. The same SSH pseudo-terminal supports metadata lists and previously authorized actions. Pi closes the terminal after 10 minutes without a request or when Pi exits.
+
+1Password authorizes each account in the approval terminal separately. Authorization expires after 10 minutes of inactivity. It also expires 12 hours after the initial approval. Lock 1Password to revoke its approvals. [1Password approval rules](https://1password.dev/cli/app-integration-security/)
 
 ## Limits and recovery
 
