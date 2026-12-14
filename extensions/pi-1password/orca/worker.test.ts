@@ -3,7 +3,7 @@ import childProcess from "node:child_process";
 import { userInfo } from "node:os";
 import test, { type TestContext } from "node:test";
 import { NativeTerminal } from "../src/native.ts";
-import type { Signals } from "./protocol.ts";
+import { parseResponse, parseSignals, type Signals } from "./protocol.ts";
 import activate, { readSignals } from "./worker.ts";
 
 const identity = "01234567-89ab-cdef-0123-456789abcdef";
@@ -127,6 +127,32 @@ test("a queued request whose caller gave up never starts, and a lone request run
 	await assert.rejects(queued);
 	assert.equal(run.mock.callCount(), 1);
 	assert.equal(run.mock.calls[0].arguments[3], alone.signal);
+});
+
+test("a missing or unknown lock value reads as locked", () => {
+	assert.equal(parseSignals("console=someone\nlid_closed=no").locked, "yes");
+	assert.equal(parseSignals("locked=maybe").locked, "yes");
+	assert.equal(parseSignals("locked=no").locked, "no");
+});
+
+test("an answer with an extra key is refused", () => {
+	assert.throws(() => parseResponse(JSON.stringify({ result: [], secret: "x" }), "result"), /invalid 1Password response/);
+	assert.deepEqual(parseResponse(JSON.stringify({ result: [] }), "result"), []);
+});
+
+test("concurrent requests run one at a time in the terminal", async (t) => {
+	let active = 0;
+	let most = 0;
+	const terminal = new NativeTerminal();
+	t.mock.method(terminal, "run", async () => {
+		most = Math.max(most, ++active);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		active--;
+		return JSON.stringify({ result: [] });
+	});
+	const { call } = host(t, terminal);
+	await Promise.all([1, 2, 3].map(() => call("list", { operation: "vaults" })));
+	assert.equal(most, 1);
 });
 
 function unlockedConsoleLogin(): boolean {
