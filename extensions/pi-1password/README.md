@@ -82,6 +82,25 @@ Ask Pi to discover the grant name and then run the action. A grant is not create
 
 Lock 1Password to end its approvals. Exit Pi to close its SSH terminal.
 
+### Orca agents
+
+This folder is also an Orca plugin (`orca-plugin.json`). Its worker runs signed `op` in one local pseudo-terminal. One Touch ID then covers every Orca agent on this Mac until 1Password's approval ends. It reuses the core in `src/` and does not change the Pi extension.
+
+| Surface | Type | Purpose |
+| --- | --- | --- |
+| `list` | MCP tool | List vault or item metadata. Same input as `onepassword_list`. Returns `{ approvalMac, rows }`. |
+| `actions` | MCP tool | List the action grant names on this Mac. |
+| `action` | MCP tool | Run one previously authorized named action. Returns completion status only. |
+| 1Password approval | Orca panel | Choose Automatic or this Mac. See the Mac that shows the prompt, a waiting request, and the last failure. |
+
+No tool reads a secret value. Automatic picks this Mac only when its console login is yours, the screen is unlocked and the lid is open. Otherwise a request fails at once. Choose this Mac in the panel to skip that check.
+
+Load the folder as a development plugin and approve its access. It asks to run a trusted worker, to use its own storage, and adds the panel and the `op-approval` MCP server. Orca starts the MCP server in the agent's folder, so the manifest carries the relay inline as `node --input-type=module -e <one line>`. The readable source is `orca/mcp.mjs`. `node orca/build-manifest.mjs` joins its lines into the manifest, and a test checks that the manifest equals that output and runs the inline relay.
+
+An Orca bot does not get the plugin's MCP servers; add `node <checkout>/extensions/pi-1password/orca/mcp.mjs` as a bot tool. The relay calls the worker with `orca plugin dev request`, which works only for a development plugin.
+
+The panel design and its tokens are in [`orca/DESIGN.md`](./orca/DESIGN.md).
+
 ## Flow
 
 ![Remote approval flow. Pi opens or reuses an SSH pseudo-terminal on the selected Mac, checks its identity and console login, and runs signed native op.](./docs/on-demand-approval-flow.svg)
@@ -99,6 +118,7 @@ For remote requests, Pi checks the selected Mac's hardware identity and console 
 | Approval did not complete | Check the 1Password prompt and desktop integration on the selected Mac. Use Touch ID when the prompt offers it. |
 | Approval Mac busy | Wait for the current request to finish. |
 | No action names | Ask the Mac administrator to check the protected grant file and its read access. Lists do not need that file. |
+| Orca request failed at once | Unlock this Mac, or choose it in the 1Password approval panel. The panel shows the last failure. |
 | Action discovery failed | Ask the Mac administrator to fix the reported file access, JSON format, or grant field in `actions.json`. |
 | Approved action failed | Check the account, field reference, and destination in the protected Mac-local grant. Check that the service returns a 2xx response. |
 
