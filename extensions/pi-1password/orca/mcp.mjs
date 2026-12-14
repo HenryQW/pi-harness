@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 const tools = [
 	{
 		name: "list",
-		description: "List 1Password vault or item metadata (ids, names, titles, categories; never field values). Approve with Touch ID on this Mac.",
+		description: "List 1Password vault or item metadata (ids, names, titles, categories; never field values). Approve with Touch ID on the Approval Mac.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -18,12 +18,12 @@ const tools = [
 	},
 	{
 		name: "actions",
-		description: "List the names of the 1Password actions configured on this Mac. Named actions only; runs nothing and returns no values.",
+		description: "List the names of the 1Password actions configured on the Approval Mac. Named actions only; runs nothing and returns no values.",
 		inputSchema: { type: "object", properties: {}, additionalProperties: false },
 	},
 	{
 		name: "action",
-		description: "Run one named 1Password action configured on this Mac. Named actions only: this Mac sets the credential and the HTTPS destination. Approve with Touch ID on this Mac. Returns completion status only.",
+		description: "Run one named 1Password action configured on the Approval Mac. Named actions only: the Approval Mac sets the credential and the HTTPS destination. Approve with Touch ID on the Approval Mac. Returns completion status only.",
 		inputSchema: {
 			type: "object",
 			properties: { action: { type: "string", pattern: "^[a-z][a-z0-9-]{0,63}$" } },
@@ -39,8 +39,8 @@ const content = (id, text, isError) => reply(id, { content: [{ type: "text", tex
 
 function call(id, name, args) {
 	if (!tools.some((tool) => tool.name === name)) return content(id, "Unknown tool.", true);
-	const command = ["plugin", "dev", "request", "local.op-approval", name, "--data", JSON.stringify(args ?? {}), "--timeout-ms", "90000", "--environment", "local", "--json"];
-	execFile("orca", command, { timeout: 100_000, maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
+	const command = ["plugin", "dev", "request", "local.op-approval", name, "--data", JSON.stringify(args ?? {}), "--timeout-ms", "115000", "--environment", "local", "--json"];
+	execFile("orca", command, { timeout: 120_000, maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
 		let answer;
 		try {
 			answer = JSON.parse(stdout);

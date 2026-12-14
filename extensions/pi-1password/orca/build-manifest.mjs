@@ -6,7 +6,7 @@ const manifest = {
 	id: "op-approval",
 	name: "1Password approval",
 	version: "0.9.0",
-	description: "Approve 1Password lists and named actions with Touch ID on this Mac, for every Orca agent.",
+	description: "Approve 1Password lists and named actions with Touch ID on the Mac you use, for every Orca agent.",
 	engines: { orca: ">=1.4.305" },
 	execution: "trusted-worker",
 	pluginApi: 1,

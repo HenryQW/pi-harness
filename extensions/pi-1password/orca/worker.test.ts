@@ -1,21 +1,32 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { userInfo } from "node:os";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { NativeTerminal } from "../src/native.ts";
-import { parseResponse, parseSignals, type Signals } from "./protocol.ts";
-import activate, { readSignals } from "./worker.ts";
+import { listScript } from "../src/operations.ts";
+import { type Presence, readSignals, type Signals } from "./presence.ts";
+import { parseResponse, type Status } from "./protocol.ts";
+import activate, { callHubCli, NEXT_HOLD_MS } from "./worker.ts";
 
 const identity = "01234567-89ab-cdef-0123-456789abcdef";
 const self = "this-mac";
-const user = userInfo().username;
+const remote = "second-mac";
+const away: Presence = { console: "person", user: "person", locked: "yes", lid_closed: "no", hid_idle_s: "3", vnc_peers: "", ips: "198.51.100.2," };
+const present: Presence = { ...away, locked: "no" };
+const row = { id: "i1", title: "Login", category: "LOGIN", vault: { id: "v1", name: "Work" } };
+const items = { operation: "items", vault: "Work" };
 
-function host(t: TestContext, terminal = new NativeTerminal(), signals?: () => Promise<Signals>) {
+type Options = { terminal?: NativeTerminal; signals?: () => Promise<Signals>; callHub?: Parameters<typeof activate>[4]; store?: Record<string, unknown> };
+
+function host(t: TestContext, options: Options = {}) {
 	const handlers = new Map<string, (input: unknown, context: unknown) => Promise<unknown>>();
-	const store = new Map<string, unknown>();
+	const store = new Map<string, unknown>(Object.entries(options.store ?? {}));
 	const posts: [string, unknown][] = [];
-	const here: Signals = { console: user, locked: "no", lid_closed: "no", hid_idle_s: "3", identity };
-	const read = t.mock.fn(signals ?? (async () => ({ ...here })));
+	const logs: string[] = [];
+	const here: Signals = { ...present, ips: "192.0.2.1,", identity };
+	const read = t.mock.fn(options.signals ?? (async () => ({ ...here })));
 	const orca = {
 		panels: {
 			handle(name: string, handler: (input: unknown, context: unknown) => Promise<unknown>) { handlers.set(name, handler); return { dispose() {} }; },
@@ -25,10 +36,12 @@ function host(t: TestContext, terminal = new NativeTerminal(), signals?: () => P
 			async get(key: string) { return store.get(key) ?? null; },
 			async set(key: string, value: unknown) { store.set(key, value); },
 		},
+		log(message: string) { logs.push(message); },
 	} as unknown as Parameters<typeof activate>[0];
-	activate(orca, terminal, read, self);
+	activate(orca, options.terminal ?? new NativeTerminal(), read, self, options.callHub);
 	const call = (name: string, input?: unknown, signal = new AbortController().signal) => handlers.get(name)!(input, { panel: { id: "p", surface: "panel", contributionId: "op-approval" }, signal });
-	return { call, store, posts, here, read };
+	const status = () => call("status") as Promise<Status>;
+	return { call, status, store, posts, logs, here, read };
 }
 
 function fakeTerminal(t: TestContext, response: () => string) {
@@ -37,22 +50,40 @@ function fakeTerminal(t: TestContext, response: () => string) {
 	return { terminal, run };
 }
 
-test("list answers carry metadata only and report the request to the panel", async (t) => {
-	const { terminal, run } = fakeTerminal(t, () => JSON.stringify({ result: [{
-		id: "i1", title: "Login", category: "LOGIN", vault: { id: "v1", name: "Work" },
-		fields: [{ value: "test secret" }], urls: [{ href: "https://example.com/token" }],
-	}] }));
-	const { call, posts } = host(t, terminal);
-	const answer = await call("list", { operation: "items", vault: "Work" });
-	assert.deepEqual(answer, { approvalMac: self, rows: [{ id: "i1", title: "Login", category: "LOGIN", vault: { id: "v1", name: "Work" } }] });
+const flush = async () => {
+	for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+function track<T>(promise: Promise<T>) {
+	const state = { settled: false, promise };
+	promise.then(() => { state.settled = true; }, () => { state.settled = true; });
+	return state;
+}
+
+type Next = { job: { id: string; kind: string; request?: unknown } | null };
+const next = (call: ReturnType<typeof host>["call"], signal?: AbortSignal) => call("approver.next", { mac: remote, presence: present }, signal) as Promise<Next>;
+
+test("list answers carry metadata only and show the running request in status", async (t) => {
+	let h!: ReturnType<typeof host>;
+	let during: Status["pending"] = [];
+	const terminal = new NativeTerminal();
+	const run = t.mock.method(terminal, "run", async () => {
+		during = (await h.status()).pending;
+		return JSON.stringify({ result: [{ ...row, fields: [{ value: "test secret" }], urls: [{ href: "https://example.com/token" }] }] });
+	});
+	h = host(t, { terminal });
+	const answer = await h.call("list", items);
+	assert.deepEqual(answer, { approvalMac: self, rows: [row] });
 	assert.doesNotMatch(JSON.stringify(answer), /test secret|example\.com/);
-	assert.deepEqual(run.mock.calls[0].arguments.slice(0, 2), ["local", identity]);
-	assert.deepEqual(posts, [["pending", { mac: self }], ["pending", { mac: null }], ["state", {}]]);
+	assert.deepEqual(run.mock.calls[0].arguments.slice(0, 3), ["local", identity, listScript(items)]);
+	assert.deepEqual(during, [{ mac: self, state: "running" }]);
+	assert.deepEqual((await h.status()).pending, []);
+	assert.ok(h.posts.length > 0 && h.posts.every(([event, payload]) => event === "state" && JSON.stringify(payload) === "{}"));
 });
 
 test("bad list and action input is refused before any process starts", async (t) => {
 	const { terminal, run } = fakeTerminal(t, () => "{}");
-	const { call, read } = host(t, terminal);
+	const { call, read } = host(t, { terminal });
 	const refused = (name: string, input: unknown) => assert.rejects(call(name, input),
 		(error: Error & { code?: string }) => error.code === "invalid_params" && !error.message.includes("--evil-value"));
 	await refused("action", { action: "--evil-value" });
@@ -66,24 +97,37 @@ test("bad list and action input is refused before any process starts", async (t)
 	assert.equal(run.mock.callCount(), 0);
 });
 
-test("select accepts auto or this Mac and refuses any other mode unchanged", async (t) => {
-	const { call, store } = host(t);
-	await assert.rejects(call("select", { mode: "other-mac" }), { code: "invalid_params" });
+test("select accepts auto, this Mac or a known remote, and config refuses a bad hub name", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { call, store, status } = host(t);
+	await assert.rejects(call("select", { mode: remote }), { code: "invalid_params" });
 	await assert.rejects(call("select", { mode: "auto", extra: true }), { code: "invalid_params" });
 	assert.equal(store.has("mode"), false);
 	assert.deepEqual(await call("select", { mode: self }), { mode: self });
-	assert.equal(store.get("mode"), self);
+	const waiting = next(call);
+	await flush();
+	assert.equal((await status()).remotes[remote].reachable, true);
+	assert.deepEqual(await call("select", { mode: remote }), { mode: remote });
+	assert.equal(store.get("mode"), remote);
 	await assert.rejects(call("select", { mode: "other-mac" }), { code: "invalid_params" });
-	assert.equal(store.get("mode"), self);
+	assert.equal(store.get("mode"), remote);
+	t.mock.timers.tick(NEXT_HOLD_MS);
+	assert.deepEqual(await waiting, { job: null });
+
+	assert.deepEqual(await call("config", null), { role: "hub" });
+	await assert.rejects(call("config", { role: "poller", hub: "-hub-mac" }), { code: "invalid_params" });
+	await assert.rejects(call("config", { role: "poller", hub: "hub-mac", extra: true }), { code: "invalid_params" });
+	await assert.rejects(call("config", { role: "hub", hub: "hub-mac" }), { code: "invalid_params" });
+	assert.equal(store.has("config"), false);
 });
 
 test("status names this Mac and its presence without running op", async (t) => {
 	const { terminal, run } = fakeTerminal(t, () => "{}");
-	const { call } = host(t, terminal);
-	const status = await call("status") as Record<string, unknown>;
-	assert.deepEqual(status, {
-		self, mode: "auto", here: { console: user, locked: "no", lid_closed: "no", hid_idle_s: "3" },
-		auto: { mac: self, why: { [self]: "present" } }, lastError: null, remotes: {}, pending: [],
+	const { status } = host(t, { terminal });
+	assert.deepEqual(await status(), {
+		self, config: { role: "hub" }, mode: "auto", here: { ...present, ips: "192.0.2.1," },
+		auto: { mac: self, reason: `${self} is the only Mac in use.`, why: { [self]: "present" } },
+		lastError: null, remotes: {}, pending: [], link: null,
 	});
 	assert.equal(run.mock.callCount(), 0);
 });
@@ -92,21 +136,18 @@ test("auto fails at once on a locked Mac, keeps the error, and a later success c
 	let response = JSON.stringify({ result: [{ id: "v1", name: "Vault" }] });
 	const { terminal, run } = fakeTerminal(t, () => response);
 	let locked = true;
-	const { call, store, here } = host(t, terminal, async () => ({ ...here, locked: locked ? "yes" : "no" }));
-	await assert.rejects(call("list", { operation: "vaults" }), { code: "conflict" });
+	const { call, status, here } = host(t, { terminal, signals: async () => ({ ...here, locked: locked ? "yes" : "no" }) });
+	await assert.rejects(call("list", { operation: "vaults" }), { code: "conflict", message: "No Approval Mac was picked: No Mac is in use. Unlock a Mac, or choose one in the 1Password approval panel." });
 	assert.equal(run.mock.callCount(), 0);
-	const failed = await call("status") as { lastError: { mac: null; message: string }; auto: { mac: null; why: object } };
-	assert.equal(failed.lastError.mac, null);
-	assert.match(failed.lastError.message, /No approval Mac/);
-	assert.deepEqual(failed.auto, { mac: null, why: { [self]: "locked" } });
+	const failed = await status();
+	assert.equal(failed.lastError?.mac, null);
+	assert.deepEqual(failed.auto, { mac: null, reason: "No Mac is in use.", why: { [self]: "locked" } });
 	locked = false;
 	await call("list", { operation: "vaults" });
-	assert.equal((await call("status") as { lastError: null }).lastError, null);
+	assert.equal((await status()).lastError, null);
 	response = JSON.stringify({ error: "header" });
 	await assert.rejects(call("actions", {}), { message: "Fix actions.json on the approval Mac (header)." });
-	assert.equal((await call("status") as { lastError: { mac: string } }).lastError.mac, self);
-	store.set("mode", "other-mac");
-	await assert.rejects(call("actions", null), { code: "conflict" });
+	assert.equal((await status()).lastError?.mac, self);
 	assert.equal(run.mock.callCount(), 2);
 });
 
@@ -115,7 +156,7 @@ test("a queued request whose caller gave up never starts, and a lone request run
 	const first = new Promise<void>((resolve) => { release = resolve; });
 	const terminal = new NativeTerminal();
 	const run = t.mock.method(terminal, "run", async () => { await first; return JSON.stringify({ completed: true }); });
-	const { call } = host(t, terminal);
+	const { call } = host(t, { terminal });
 	const alone = new AbortController();
 	const running = call("action", { action: "check-service" }, alone.signal);
 	const caller = new AbortController();
@@ -127,12 +168,6 @@ test("a queued request whose caller gave up never starts, and a lone request run
 	await assert.rejects(queued);
 	assert.equal(run.mock.callCount(), 1);
 	assert.equal(run.mock.calls[0].arguments[3], alone.signal);
-});
-
-test("a missing or unknown lock value reads as locked", () => {
-	assert.equal(parseSignals("console=someone\nlid_closed=no").locked, "yes");
-	assert.equal(parseSignals("locked=maybe").locked, "yes");
-	assert.equal(parseSignals("locked=no").locked, "no");
 });
 
 test("an answer with an extra key is refused", () => {
@@ -150,20 +185,180 @@ test("concurrent requests run one at a time in the terminal", async (t) => {
 		active--;
 		return JSON.stringify({ result: [] });
 	});
-	const { call } = host(t, terminal);
+	const { call } = host(t, { terminal });
 	await Promise.all([1, 2, 3].map(() => call("list", { operation: "vaults" })));
 	assert.equal(most, 1);
 });
 
 test("a failed lock read gives a fixed message and status still answers", async (t) => {
 	const { terminal, run } = fakeTerminal(t, () => "{}");
-	const { call } = host(t, terminal, async () => { throw new Error("Command failed: /bin/sh -c echo console=..."); });
+	const { call, status } = host(t, { terminal, signals: async () => { throw new Error("Command failed: /bin/sh -c echo console=..."); }, store: { mode: self } });
+	assert.equal((await status()).lastError, null);
 	await assert.rejects(call("list", { operation: "vaults" }), { message: "This Mac's lock state could not be read." });
-	const status = await call("status") as { lastError: { message: string }; here: { locked: string }; auto: { mac: null } };
-	assert.equal(status.lastError.message, "This Mac's lock state could not be read.");
-	assert.equal(status.here.locked, "yes");
-	assert.equal(status.auto.mac, null);
+	const after = await status();
+	assert.equal(after.lastError?.message, "This Mac's lock state could not be read.");
+	assert.equal(after.here.locked, "yes");
+	assert.deepEqual(after.auto, { mac: null, reason: "No Mac is in use.", why: { [self]: "lock state could not be read" } });
 	assert.equal(run.mock.callCount(), 0);
+});
+
+test("a hub sends the request, never a script, and filters the second Mac's answer", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { terminal, run } = fakeTerminal(t, () => "{}");
+	const { call, status } = host(t, { terminal, store: { mode: remote } });
+	const listing = call("list", items);
+	const { job } = await next(call);
+	assert.deepEqual(job, { id: job!.id, kind: "run", request: { tool: "list", input: items } });
+	assert.deepEqual((await status()).pending, [{ mac: remote, state: "running" }]);
+	const output = JSON.stringify({ result: [{ ...row, secret: "test secret" }] });
+	await assert.rejects(call("approver.done", { id: job!.id, output, extra: true }), { code: "invalid_params" });
+	await call("approver.done", { id: job!.id, output });
+	assert.deepEqual(await listing, { approvalMac: remote, rows: [row] });
+	await assert.rejects(call("approver.done", { id: job!.id, output }), { code: "invalid_params", message: "Unknown job." });
+	assert.equal(run.mock.callCount(), 0);
+});
+
+test("a poller runs only the script prepare builds and answers a bad job with an error", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { terminal, run } = fakeTerminal(t, () => JSON.stringify({ result: [{ ...row, secret: "test secret" }] }));
+	const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
+	const queue: unknown[] = [
+		new Error("hub-mac did not answer."),
+		{ job: { id: ids[0], kind: "run", request: { tool: "list", input: items } } },
+		{ job: { id: ids[1], kind: "run", request: { tool: "read", input: {} } } },
+		{ job: { id: ids[2], kind: "run", request: { tool: "list", input: { operation: "read", reference: "op://v/i/f" } } } },
+		{ job: { id: ids[3], kind: "presence" } },
+	];
+	const calls: [string, string, unknown][] = [];
+	const callHub = async (hub: string, name: string, data: unknown) => {
+		calls.push([hub, name, data]);
+		if (name !== "approver.next") return {};
+		const answer = queue.shift();
+		if (answer instanceof Error) throw answer;
+		return answer ?? new Promise(() => {});
+	};
+	const { call, status, logs, here } = host(t, { terminal, callHub, store: { config: { role: "poller", hub: "hub-mac" } } });
+	await flush();
+	assert.deepEqual(logs, ["Serving hub-mac failed: hub-mac did not answer."]);
+	const failed = (await status()).link;
+	assert.deepEqual({ ...failed, at: typeof failed?.at }, { hub: "hub-mac", ok: false, at: "number", error: "hub-mac did not answer." });
+	t.mock.timers.tick(4999);
+	await flush();
+	assert.equal(calls.length, 1);
+	t.mock.timers.tick(1);
+	await flush();
+	const { identity: _, ...presence } = here;
+	assert.deepEqual(calls[0], ["hub-mac", "approver.next", { mac: self, presence }]);
+	assert.deepEqual(calls.filter(([, name]) => name === "approver.done").map(([, , data]) => data), [
+		{ id: ids[0], output: JSON.stringify({ result: [row] }) },
+		{ id: ids[1], error: "Unknown tool." },
+		{ id: ids[2], error: "This route supports vault lists and item lists." },
+		{ id: ids[3], presence },
+	]);
+	assert.equal(run.mock.callCount(), 1);
+	assert.deepEqual(run.mock.calls[0].arguments.slice(0, 3), ["local", identity, listScript(items)]);
+	assert.equal((await status()).link?.ok, true);
+	assert.deepEqual(await call("config", { role: "hub" }), { role: "hub" });
+	assert.equal((await status()).link, null);
+});
+
+test("with no poller, a remote request fails at 5 s", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { call } = host(t, { store: { mode: remote } });
+	const listing = track(call("list", { operation: "vaults" }));
+	await flush();
+	t.mock.timers.tick(4999);
+	await flush();
+	assert.equal(listing.settled, false);
+	t.mock.timers.tick(1);
+	await flush();
+	assert.equal(listing.settled, true);
+	await assert.rejects(listing.promise, { code: "unavailable", message: `${remote} is not connected: its Orca or its op-approval plugin did not pick up the request in 5 s.` });
+});
+
+test("a taken job fails at 100 s, and a job queued behind a running one waits past 5 s", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { call } = host(t, { store: { mode: remote } });
+	const first = track(call("list", { operation: "vaults" }));
+	const { job } = await next(call);
+	t.mock.timers.tick(99_999);
+	await flush();
+	assert.equal(first.settled, false);
+	t.mock.timers.tick(1);
+	await flush();
+	assert.equal(first.settled, true);
+	await assert.rejects(first.promise, { code: "timeout", message: `${remote} gave no answer in 100 s.` });
+	await assert.rejects(call("approver.done", { id: job!.id, output: "{}" }), { message: "Unknown job." });
+
+	const second = track(call("list", { operation: "vaults" }));
+	const third = track(call("list", { operation: "vaults" }));
+	const taken = await next(call);
+	t.mock.timers.tick(30_000);
+	await flush();
+	assert.equal(third.settled, false);
+	await call("approver.done", { id: taken.job!.id, output: JSON.stringify({ result: [] }) });
+	assert.deepEqual(await second.promise, { approvalMac: remote, rows: [] });
+	const last = await next(call);
+	await call("approver.done", { id: last.job!.id, output: JSON.stringify({ result: [] }) });
+	assert.deepEqual(await third.promise, { approvalMac: remote, rows: [] });
+});
+
+test("an aborted request leaves the queue at once", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { call, status } = host(t, { store: { mode: remote } });
+	const caller = new AbortController();
+	const listing = track(call("list", { operation: "vaults" }, caller.signal));
+	await flush();
+	caller.abort();
+	await flush();
+	assert.equal(listing.settled, true);
+	await assert.rejects(listing.promise, { name: "AbortError" });
+	assert.deepEqual((await status()).pending, []);
+	const waiting = track(next(call));
+	await flush();
+	assert.equal(waiting.settled, false);
+	t.mock.timers.tick(NEXT_HOLD_MS);
+	assert.deepEqual(await waiting.promise, { job: null });
+});
+
+test("automatic asks a waiting poller for its presence and sends the run to it", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { terminal, run } = fakeTerminal(t, () => "{}");
+	const { call, status, here } = host(t, { terminal, signals: async () => ({ ...here, locked: "yes" }) });
+	const waiting = next(call);
+	await flush();
+	const started = performance.now();
+	const listing = call("list", { operation: "vaults" });
+	const asked = await waiting;
+	assert.deepEqual(asked, { job: { id: asked.job!.id, kind: "presence" } });
+	await call("approver.done", { id: asked.job!.id, presence: present });
+	const { job } = await next(call);
+	const ms = performance.now() - started;
+	console.log(`auto pick ms=${ms.toFixed(2)}`);
+	assert.equal(job?.kind, "run");
+	await call("approver.done", { id: job!.id, output: JSON.stringify({ result: [{ id: "v1", name: "Vault" }] }) });
+	assert.deepEqual(await listing, { approvalMac: remote, rows: [{ id: "v1", name: "Vault" }] });
+	assert.ok(ms < 2000, `auto pick took ${ms} ms`);
+	assert.equal(run.mock.callCount(), 0);
+	assert.deepEqual((await status()).auto.why, { [self]: "locked", [remote]: "unreachable" });
+});
+
+test("the hub call goes through the orca command and keeps the request data out of its errors", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "op-approval-hub-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const saved = process.env.ORCA_CLI_COMMAND;
+	t.after(() => { if (saved === undefined) delete process.env.ORCA_CLI_COMMAND; else process.env.ORCA_CLI_COMMAND = saved; });
+	process.env.ORCA_CLI_COMMAND = join(directory, "orca");
+	const fake = (output: string, status: number) => writeFile(join(directory, "orca"),
+		`#!/bin/sh\nprintf '%s\\n' "$@" > '${join(directory, "argv")}'\necho "$*" >&2\nprintf '%s\\n' '${output}'\nexit ${status}\n`, { mode: 0o700 });
+	await fake('{"ok":true,"result":{"result":{"job":null}}}', 0);
+	assert.deepEqual(await callHubCli("hub env", "approver.next", { mac: self }, 30_000), { job: null });
+	assert.deepEqual((await readFile(join(directory, "argv"), "utf8")).trimEnd().split("\n"),
+		["plugin", "dev", "request", "local.op-approval", "approver.next", "--data", `{"mac":"${self}"}`, "--timeout-ms", "30000", "--environment", "hub env", "--json"]);
+	await fake('{"ok":false,"error":{"code":"invalid_params","message":"Unknown job."}}', 1);
+	await assert.rejects(callHubCli("hub env", "approver.done", { id: "x", output: "test secret" }, 10_000), { message: "Unknown job." });
+	await fake("", 1);
+	await assert.rejects(callHubCli("hub env", "approver.done", { id: "x", output: "test secret" }, 10_000), (error: Error) => error.message === "hub env did not answer.");
 });
 
 function unlockedConsoleLogin(): boolean {
@@ -178,7 +373,7 @@ test("a second list reuses the warm local terminal", { skip: !unlockedConsoleLog
 	t.after(() => terminal.close());
 	const run = terminal.run.bind(terminal);
 	terminal.run = (target, mac) => run(target, mac, `printf '%s' '{"result":[{"id":"v1","name":"Vault"}]}'`);
-	const { call } = host(t, terminal, readSignals);
+	const { call } = host(t, { terminal, signals: readSignals });
 	await call("list", { operation: "vaults" });
 	const started = performance.now();
 	const answer = await call("list", { operation: "vaults" });

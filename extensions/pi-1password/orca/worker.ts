@@ -1,101 +1,289 @@
 import { execFile } from "node:child_process";
-import { hostname, userInfo } from "node:os";
+import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { promisify } from "node:util";
 import type { OrcaWorkerApi } from "orca/worker";
 import { isActionName, metadata } from "../src/bridge.mjs";
 import { NativeTerminal } from "../src/native.ts";
 import { actionsScript, listScript } from "../src/operations.ts";
-import { type Field, fail, parseActionInput, parseActionsInput, parseListInput, parseResponse, parseSelect, parseSignals, pickHere, type Signals, type Status } from "./protocol.ts";
+import { parseSignals, pick, type Presence, readSignals, type Signals } from "./presence.ts";
+import { type Config, type Done, type Field, fail, type Job, type Link, parseConfig, parseDone, parseJob, parseNext, parseRequest, parseResponse, parseSelect, type RawRequest, type Request, type Status } from "./protocol.ts";
+
+export const PICKUP_MS = 5000;
+export const RUN_MS = 100_000;
+export const NEXT_HOLD_MS = 25_000;
 
 const exec = promisify(execFile);
-const signalsScript = String.raw`echo console=$(/usr/bin/stat -f %Su /dev/console)
-/usr/sbin/ioreg -n Root -d1 -a | /usr/bin/plutil -extract IOConsoleUsers xml1 -o - - 2>/dev/null | /usr/bin/grep -A1 CGSSessionScreenIsLocked | /usr/bin/grep -q '<true/>' && echo locked=yes || echo locked=no
-echo hid_idle_s=$(/usr/sbin/ioreg -c IOHIDSystem | /usr/bin/awk '/HIDIdleTime/ {printf "%d", $NF/1000000000; exit}')
-echo lid_closed=$(/usr/sbin/ioreg -r -k AppleClamshellState -d1 | /usr/bin/awk '/AppleClamshellState/{print ($NF=="Yes")?"yes":"no"; exit}')
-echo identity=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice | /usr/bin/awk -F '"' '$2 == "IOPlatformUUID" {print $4}')`;
+type CallHub = (hub: string, name: string, data: unknown, ms: number) => Promise<unknown>;
+type Prepared = { request: Request; script: string; field: Field; key: "rows" | "actions" | "completed"; answer: (value: unknown) => unknown };
+type Pending = Status["pending"][number];
+type HubJob = { id: string; mac: string; job: Job; taken: boolean; take(): void; settle(done: Done): void };
+type Remote = { presence: Presence; at: number; waiters: Set<() => void> };
 
-export async function readSignals(): Promise<Signals> {
-	const { stdout } = await exec("/bin/sh", ["-c", signalsScript], { encoding: "utf8", timeout: 5000 });
-	return parseSignals(stdout);
+export async function callHubCli(hub: string, name: string, data: unknown, ms: number): Promise<unknown> {
+	const orcaCli = process.env.ORCA_CLI_COMMAND || "/Applications/Orca.app/Contents/Resources/bin/orca";
+	const args = ["plugin", "dev", "request", "local.op-approval", name, "--data", JSON.stringify(data), "--timeout-ms", String(ms), "--environment", hub, "--json"];
+	const stdout = await exec(orcaCli, args, { encoding: "utf8", timeout: ms + 5000, maxBuffer: 2 * 1024 * 1024 })
+		.then((done) => done.stdout, (error: { stdout?: string }) => error.stdout ?? "");
+	let answer: { ok?: unknown; result?: { result?: unknown }; error?: { message?: unknown } } | undefined;
+	try {
+		answer = JSON.parse(stdout);
+	} catch {}
+	if (answer?.ok === true) return answer.result?.result;
+	// Never pass on the execFile error: it names the command line, and that holds the request data.
+	throw new Error(typeof answer?.error?.message === "string" ? answer.error.message.slice(0, 200) : `${hub} did not answer.`);
 }
 
-export default function activate(orca: OrcaWorkerApi, terminal = new NativeTerminal(), signals = readSignals, self = hostname().replace(/\.local$/, "")) {
-	const user = userInfo().username;
-	const pending: Status["pending"] = [];
+export function prepare(tool: unknown, input: unknown): Prepared {
+	const request = parseRequest(tool, input);
+	switch (request.tool) {
+		case "list":
+			return { request, script: listScript(request.input), field: "result", key: "rows", answer: (rows) => metadata(request.input.operation, rows) };
+		case "actions":
+			return { request, script: actionsScript(), field: "actions", key: "actions", answer: (actions) => {
+				if (!Array.isArray(actions) || !actions.every(isActionName)) throw new Error("The Approval Mac returned invalid action names.");
+				return actions;
+			} };
+		case "action":
+			return { request, script: actionsScript(request.input.action), field: "completed", key: "completed", answer: (completed) => {
+				if (completed !== true) throw new Error("The approved action did not complete.");
+				return true;
+			} };
+	}
+}
+
+function waitOrWake(ms: number, signal: AbortSignal, waiters?: Set<() => void>): Promise<void> {
+	return new Promise((resolve) => {
+		const wake = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", wake);
+			waiters?.delete(wake);
+			resolve();
+		};
+		const timer = setTimeout(wake, ms);
+		waiters?.add(wake);
+		signal.addEventListener("abort", wake);
+		if (signal.aborted) wake();
+	});
+}
+
+const strip = ({ identity: _, ...presence }: Signals): Presence => presence;
+
+export default function activate(orca: OrcaWorkerApi, terminal = new NativeTerminal(), signals = readSignals, self = hostname().replace(/\.local$/, ""), callHub: CallHub = callHubCli) {
+	const remotes = new Map<string, Remote>();
+	const jobs = new Map<string, HubJob>();
+	const local: Pending[] = [];
 	let lastError: Status["lastError"] = null;
+	let link: Link | null = null;
+	let poller: AbortController | undefined;
 	let chain: Promise<unknown> = Promise.resolve();
 
-	const presence = () => signals().catch(() => {
+	const changed = () => orca.panels.post("state", {});
+	const busy = (mac: string) => [...jobs.values()].some((entry) => entry.mac === mac && entry.taken && entry.job.kind === "run");
+	const reachable = (mac: string) => !!remotes.get(mac)?.waiters.size || busy(mac);
+	const here = () => signals().catch(() => {
 		throw new Error("This Mac's lock state could not be read.");
 	});
-
 	const mode = async () => {
 		const stored = await orca.storage.get("mode");
 		return typeof stored === "string" ? stored : "auto";
 	};
+	const config = async () => (await orca.storage.get("config") as Config | null) ?? { role: "hub" as const };
 
-	async function run<T>(script: string, field: Field, signal: AbortSignal, answer: (value: unknown) => T): Promise<T> {
-		const job = { mac: self, kind: "run" as const };
-		let started = false;
+	async function runLocal(script: string, signal: AbortSignal, known?: Signals): Promise<string> {
+		const { identity } = known ?? await here();
+		const entry: Pending = { mac: self, state: "queued" };
+		local.push(entry);
+		changed();
 		try {
-			const selected = await mode();
-			if (selected !== "auto" && selected !== self) throw fail(`Choose auto or ${self} in the 1Password approval panel.`, "conflict");
-			const here = await presence();
-			if (selected === "auto" && !pickHere(self, here, user).mac) {
-				throw fail("No approval Mac is in use. Unlock this Mac, or choose it in the 1Password approval panel.", "conflict");
-			}
-			started = true;
-			pending.push(job);
-			orca.panels.post("pending", { mac: self });
 			const output = chain.then(() => {
 				signal.throwIfAborted();
-				return terminal.run("local", here.identity, script, signal);
+				entry.state = "running";
+				changed();
+				return terminal.run("local", identity, script, signal);
 			});
 			chain = output.catch(() => undefined);
-			const result = answer(parseResponse(await output, field));
-			lastError = null;
-			return result;
-		} catch (error) {
-			lastError = { mac: started ? self : null, message: (error as Error).message, at: Date.now() };
-			throw error;
+			return await output;
 		} finally {
-			if (started) {
-				pending.splice(pending.indexOf(job), 1);
-				orca.panels.post("pending", { mac: null });
-			}
-			orca.panels.post("state", {});
+			local.splice(local.indexOf(entry), 1);
+			changed();
 		}
 	}
 
-	orca.panels.handle("list", async (input, { signal }) => {
-		const list = parseListInput(input);
-		return run(listScript(list), "result", signal, (rows) => ({ approvalMac: self, rows: metadata(list.operation, rows) }));
-	});
-	orca.panels.handle("actions", async (input, { signal }) => {
-		parseActionsInput(input);
-		return run(actionsScript(), "actions", signal, (actions) => {
-			if (!Array.isArray(actions) || !actions.every(isActionName)) throw new Error("This Mac returned invalid action names.");
-			return { approvalMac: self, actions };
+	function send(mac: string, body: { kind: "presence" } | { kind: "run"; request: Request }, signal: AbortSignal, answerMs: number): Promise<Done> {
+		const job: Job = { id: randomUUID(), ...body };
+		const run = job.kind === "run";
+		return new Promise((resolve, reject) => {
+			signal.throwIfAborted();
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const end = (settle: () => void) => {
+				clearTimeout(timer);
+				signal.removeEventListener("abort", abort);
+				jobs.delete(job.id);
+				if (run) changed();
+				settle();
+			};
+			const abort = () => end(() => reject(signal.reason));
+			const armPickup = () => {
+				timer = setTimeout(() => busy(mac) ? armPickup() : end(() => reject(fail(`${mac} is not connected: its Orca or its op-approval plugin did not pick up the request in ${PICKUP_MS / 1000} s.`, "unavailable"))), PICKUP_MS);
+			};
+			const entry: HubJob = {
+				id: job.id, mac, job, taken: false,
+				take() {
+					entry.taken = true;
+					clearTimeout(timer);
+					timer = setTimeout(() => end(() => reject(fail(`${mac} gave no answer in ${answerMs / 1000} s.`, "timeout"))), answerMs);
+					if (run) changed();
+				},
+				settle: (done) => end(() => resolve(done)),
+			};
+			jobs.set(job.id, entry);
+			signal.addEventListener("abort", abort);
+			armPickup();
+			if (run) changed();
+			const [waiter] = remotes.get(mac)?.waiters ?? [];
+			waiter?.();
 		});
+	}
+
+	const ask = (mac: string, signal: AbortSignal): Promise<Presence | string> => send(mac, { kind: "presence" }, signal, PICKUP_MS).then((done) => {
+		if (!("presence" in done)) return "unreachable";
+		Object.assign(remotes.get(mac)!, { presence: done.presence, at: Date.now() });
+		return done.presence;
+	}, () => "unreachable");
+
+	async function choose(signal: AbortSignal): Promise<{ mac: string; known?: Signals }> {
+		const others = Promise.all([...remotes].map(async ([mac, remote]) => [mac, remote.waiters.size ? await ask(mac, signal) : busy(mac) ? remote.presence : "unreachable"] as const));
+		const known = await signals().catch(() => undefined);
+		const result = pick({ [self]: known ?? "lock state could not be read", ...Object.fromEntries(await others) });
+		if (!result.mac) throw fail(`No Approval Mac was picked: ${result.reason} Unlock a Mac, or choose one in the 1Password approval panel.`, "conflict");
+		return { mac: result.mac, known };
+	}
+
+	async function runRemote(mac: string, request: Request, signal: AbortSignal): Promise<string> {
+		const done = await send(mac, { kind: "run", request }, signal, RUN_MS);
+		if ("error" in done) throw new Error(`${mac}: ${done.error}`);
+		if (!("output" in done)) throw new Error(`${mac} sent a wrong answer.`);
+		return done.output;
+	}
+
+	async function serve(tool: string, input: unknown, signal: AbortSignal) {
+		const prepared = prepare(tool, input);
+		let mac: string | null = null;
+		try {
+			const selected = await mode();
+			let known: Signals | undefined;
+			if (selected === "auto") ({ mac, known } = await choose(signal));
+			else mac = selected;
+			const output = mac === self ? await runLocal(prepared.script, signal, known) : await runRemote(mac, prepared.request, signal);
+			const value = prepared.answer(parseResponse(output, prepared.field));
+			lastError = null;
+			return { approvalMac: mac, [prepared.key]: value };
+		} catch (error) {
+			lastError = { mac, message: (error as Error).message, at: Date.now() };
+			throw error;
+		} finally {
+			changed();
+		}
+	}
+
+	async function answer(job: { id: string; request: RawRequest }, stop: AbortSignal): Promise<Done> {
+		try {
+			const prepared = prepare(job.request.tool, job.request.input);
+			const raw = await runLocal(prepared.script, AbortSignal.any([stop, AbortSignal.timeout(RUN_MS)]));
+			return { id: job.id, output: JSON.stringify({ [prepared.field]: prepared.answer(parseResponse(raw, prepared.field)) }) };
+		} catch (error) {
+			return { id: job.id, error: (error as Error).message.replace(/\p{Cc}/gu, " ").slice(0, 500) || "The request failed." };
+		}
+	}
+
+	async function poll(hub: string, stop: AbortSignal) {
+		const report = (ok: boolean, error: string | null) => {
+			if (stop.aborted) return;
+			const was = link;
+			link = { hub, ok, at: Date.now(), error };
+			if (was?.ok !== ok || was.error !== error) changed();
+		};
+		const presence = () => signals().catch(() => parseSignals("")).then(strip);
+		while (!stop.aborted) {
+			try {
+				const job = parseJob(await callHub(hub, "approver.next", { mac: self, presence: await presence() }, 30_000));
+				report(true, null);
+				if (job) await callHub(hub, "approver.done", job.kind === "presence" ? { id: job.id, presence: await presence() } : await answer(job, stop), 10_000);
+			} catch (error) {
+				const message = (error as Error).message;
+				orca.log(`Serving ${hub} failed: ${message}`);
+				report(false, message);
+				await waitOrWake(5000, stop);
+			}
+		}
+	}
+
+	function follow(next: Config) {
+		poller?.abort();
+		poller = undefined;
+		link = null;
+		if (next.role === "poller") {
+			poller = new AbortController();
+			link = { hub: next.hub, ok: false, at: null, error: null };
+			void poll(next.hub, poller.signal);
+		}
+	}
+
+	for (const tool of ["list", "actions", "action"]) orca.panels.handle(tool, (input, { signal }) => serve(tool, input, signal));
+
+	orca.panels.handle("approver.next", async (input, { signal }) => {
+		const { mac, presence } = parseNext(input);
+		if (mac === self) throw fail(`${mac} is this Mac. Serve it from another Mac.`, "invalid_params");
+		const remote = remotes.get(mac) ?? { presence, at: 0, waiters: new Set<() => void>() };
+		Object.assign(remote, { presence, at: Date.now() });
+		if (!remotes.has(mac)) {
+			remotes.set(mac, remote);
+			changed();
+		}
+		const oldest = () => [...jobs.values()].find((entry) => entry.mac === mac && !entry.taken);
+		if (!oldest()) await waitOrWake(NEXT_HOLD_MS, signal, remote.waiters);
+		const entry = signal.aborted ? undefined : oldest();
+		entry?.take();
+		return { job: entry?.job ?? null };
 	});
-	orca.panels.handle("action", async (input, { signal }) => {
-		const action = parseActionInput(input);
-		return run(actionsScript(action), "completed", signal, (completed) => {
-			if (completed !== true) throw new Error("The approved action did not complete.");
-			return { approvalMac: self, completed: true };
-		});
+	orca.panels.handle("approver.done", async (input) => {
+		const done = parseDone(input);
+		const entry = jobs.get(done.id);
+		if (!entry?.taken) throw fail("Unknown job.", "invalid_params");
+		entry.settle(done);
+		return {};
 	});
 	orca.panels.handle("select", async (input) => {
-		const selected = parseSelect(input, self);
+		const selected = parseSelect(input, [self, ...remotes.keys()]);
 		await orca.storage.set("mode", selected.mode);
-		orca.panels.post("state", {});
+		changed();
 		return selected;
 	});
-	orca.panels.handle("status", async (): Promise<Status> => {
-		const { identity: _, ...here } = await presence().catch((error: Error) => {
-			lastError = { mac: self, message: error.message, at: Date.now() };
-			return parseSignals("");
-		});
-		return { self, mode: await mode(), here, auto: pickHere(self, here, user), lastError, remotes: {}, pending: [...pending] };
+	orca.panels.handle("config", async (input) => {
+		if (input === null || input === undefined) return config();
+		const next = parseConfig(input);
+		await orca.storage.set("config", next);
+		follow(next);
+		changed();
+		return next;
 	});
+	orca.panels.handle("status", async (): Promise<Status> => {
+		const read = await signals().catch(() => undefined);
+		const now = Date.now();
+		const known = (mac: string, remote: Remote) => reachable(mac) ? remote.presence : "unreachable";
+		return {
+			self,
+			config: await config(),
+			mode: await mode(),
+			here: strip(read ?? parseSignals("")),
+			auto: pick({ [self]: read ?? "lock state could not be read", ...Object.fromEntries([...remotes].map(([mac, remote]) => [mac, known(mac, remote)])) }),
+			lastError,
+			remotes: Object.fromEntries([...remotes].map(([mac, remote]) => [mac, { secondsAgo: Math.round((now - remote.at) / 1000), reachable: reachable(mac), presence: remote.presence }])),
+			pending: [...local, ...[...jobs.values()].filter((entry) => entry.job.kind === "run").map((entry): Pending => ({ mac: entry.mac, state: entry.taken ? "running" : "queued" }))],
+			link,
+		};
+	});
+
+	void config().then(follow, (error: Error) => orca.log(`The op-approval config could not be read: ${error.message}`));
 }
