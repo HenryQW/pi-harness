@@ -94,8 +94,12 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 	const busy = (mac: string) => [...jobs.values()].some((entry) => entry.mac === mac && entry.taken && entry.job.kind === "run");
 	const recent = (mac: string) => Date.now() - (remotes.get(mac)?.at ?? Number.NEGATIVE_INFINITY) < SEEN_MS;
 	const reachable = (mac: string) => !!remotes.get(mac)?.waiters.size || busy(mac) || recent(mac);
-	// An idle poller counts only while seen in the last SEEN_MS. A busy one keeps its last presence: the person is at that Mac for its run.
-	const presenceOf = (mac: string, remote: Remote) => reachable(mac) ? remote.presence : "unreachable";
+	// An idle poller counts only while seen in the last SEEN_MS. A busy one keeps its last presence, with its idle time aged by the report's age.
+	const presenceOf = (mac: string, remote: Remote): Presence | string => {
+		if (!reachable(mac)) return "unreachable";
+		const idle = remote.presence.hid_idle_s;
+		return /^\d{1,9}$/.test(idle) ? { ...remote.presence, hid_idle_s: String(Number(idle) + Math.floor((Date.now() - remote.at) / 1000)) } : remote.presence;
+	};
 	const here = () => signals().catch(() => {
 		throw new Error("This Mac's lock state could not be read.");
 	});

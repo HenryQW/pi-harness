@@ -556,6 +556,27 @@ test("automatic keeps a busy poller's presence, so a second request does not pro
 	assert.equal(run.mock.callCount(), 0);
 });
 
+test("a busy poller's idle time ages, so a Mac the person left is not picked", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { terminal, run } = fakeTerminal(t, () => "{}");
+	const { call, here } = host(t, { terminal, signals: async () => ({ ...here, hid_idle_s: "70" }), store: { config: hubConfig } });
+	const waiting = next(call);
+	await flush();
+	const first = call("list", { operation: "vaults" });
+	const asked = await waiting;
+	await call("approver.done", { id: asked.job!.id, presence: { ...present, hid_idle_s: "1" } });
+	const taken = await next(call);
+	assert.equal(taken.job?.kind, "run");
+	t.mock.timers.tick(90_000);
+	const second = track(call("list", { operation: "vaults" }));
+	await flush();
+	assert.equal(second.settled, true, "the second request queued on the poller");
+	await assert.rejects(second.promise, { code: "conflict", message: /More than one Mac was used in the last 60 s/ });
+	assert.equal(run.mock.callCount(), 0);
+	await call("approver.done", { id: taken.job!.id, output: JSON.stringify({ result: [] }) });
+	assert.deepEqual(await first, { approvalMac: remote, rows: [] });
+});
+
 test("an idle poller not seen for SEEN_MS counts as unreachable", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
 	const { call, status } = host(t, { store: { config: hubConfig } });
