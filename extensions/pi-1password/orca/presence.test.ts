@@ -48,5 +48,6 @@ test("a missing or unknown lock value reads as locked", () => {
 
 test("the Mac name is the LocalHostName, and a bad one fails", () => {
 	assert.equal(localHostName(() => "Second-Mac\n"), "Second-Mac");
+	assert.throws(() => localHostName(() => { throw new Error("spawn scutil ENOENT"); }), /^Error: This Mac has no valid LocalHostName\./);
 	for (const bad of ["", "\n", "Mac.lan\n", "-mac\n"]) assert.throws(() => localHostName(() => bad), /no valid LocalHostName/, JSON.stringify(bad));
 });

@@ -8,7 +8,7 @@ import { NativeTerminal } from "../src/native.ts";
 import { listScript } from "../src/operations.ts";
 import { type Presence, readSignals, type Signals } from "./presence.ts";
 import { parseJob, parseResponse, type Status } from "./protocol.ts";
-import activate, { callHubCli, FORGET_MS, NEXT_HOLD_MS, PRESENCE_MS } from "./worker.ts";
+import activate, { callHubCli, FORGET_MS, NEXT_HOLD_MS, SEEN_MS } from "./worker.ts";
 
 const identity = "01234567-89ab-cdef-0123-456789abcdef";
 const self = "this-mac";
@@ -531,24 +531,41 @@ test("a second list reuses the warm local terminal", { skip: !unlockedConsoleLog
 	assert.ok(ms < 1500, `second list took ${ms} ms`);
 });
 
-test("automatic counts a busy poller's old presence as unreachable", async (t) => {
+test("automatic keeps a busy poller's presence, so a second request does not prompt on an idle hub", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-	const { terminal } = fakeTerminal(t, () => "{}");
-	const { call, status, here } = host(t, { terminal, signals: async () => ({ ...here, locked: "yes" }), store: { config: hubConfig } });
+	const { terminal, run } = fakeTerminal(t, () => "{}");
+	const { call, here } = host(t, { terminal, signals: async () => ({ ...here, hid_idle_s: "600" }), store: { config: hubConfig } });
 	const waiting = next(call);
 	await flush();
 	const first = call("list", { operation: "vaults" });
 	const asked = await waiting;
-	await call("approver.done", { id: asked.job!.id, presence: present });
-	const { job } = await next(call);
-	assert.equal(job?.kind, "run");
-	t.mock.timers.tick(PRESENCE_MS - 1);
-	assert.equal((await status()).auto.why[remote], "present");
-	t.mock.timers.tick(1);
-	assert.equal((await status()).auto.why[remote], "unreachable");
-	await assert.rejects(call("list", { operation: "vaults" }), { code: "conflict", message: /No Mac is in use/ });
-	await call("approver.done", { id: job!.id, output: JSON.stringify({ result: [] }) });
+	await call("approver.done", { id: asked.job!.id, presence: { ...present, hid_idle_s: "1" } });
+	const taken = await next(call);
+	assert.equal(taken.job?.kind, "run");
+	t.mock.timers.tick(51_000);
+	const second = track(call("list", { operation: "vaults" }));
+	await flush();
+	assert.equal(second.settled, false);
+	assert.equal(run.mock.callCount(), 0);
+	await call("approver.done", { id: taken.job!.id, output: JSON.stringify({ result: [] }) });
 	assert.deepEqual(await first, { approvalMac: remote, rows: [] });
+	const queued = await next(call);
+	assert.equal(queued.job?.kind, "run");
+	await call("approver.done", { id: queued.job!.id, output: JSON.stringify({ result: [] }) });
+	assert.deepEqual(await second.promise, { approvalMac: remote, rows: [] });
+	assert.equal(run.mock.callCount(), 0);
+});
+
+test("an idle poller not seen for SEEN_MS counts as unreachable", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { call, status } = host(t, { store: { config: hubConfig } });
+	const waiting = next(call);
+	await flush();
+	assert.equal((await status()).auto.why[remote], "present");
+	t.mock.timers.tick(NEXT_HOLD_MS);
+	assert.deepEqual(await waiting, { job: null });
+	t.mock.timers.tick(SEEN_MS);
+	assert.equal((await status()).auto.why[remote], "unreachable");
 });
 
 test("a config saved in the old shape still loads, and a bad one gives a clear error", async (t) => {

@@ -14,8 +14,6 @@ export const SERVE_MS = 105_000;
 export const POLLER_RUN_MS = RUN_MS - 10_000;
 export const SEEN_MS = 10_000;
 export const FORGET_MS = 10 * 60_000;
-// An idle poller reports its presence at least every NEXT_HOLD_MS; two missed reports make it stale.
-export const PRESENCE_MS = 2 * NEXT_HOLD_MS;
 
 const exec = promisify(execFile);
 type CallHub = (hub: string, name: string, data: unknown, ms: number, signal?: AbortSignal) => Promise<unknown>;
@@ -96,7 +94,8 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 	const busy = (mac: string) => [...jobs.values()].some((entry) => entry.mac === mac && entry.taken && entry.job.kind === "run");
 	const recent = (mac: string) => Date.now() - (remotes.get(mac)?.at ?? Number.NEGATIVE_INFINITY) < SEEN_MS;
 	const reachable = (mac: string) => !!remotes.get(mac)?.waiters.size || busy(mac) || recent(mac);
-	const presenceOf = (mac: string, remote: Remote) => reachable(mac) && Date.now() - remote.at < PRESENCE_MS ? remote.presence : "unreachable";
+	// An idle poller counts only while seen in the last SEEN_MS. A busy one keeps its last presence: the person is at that Mac for its run.
+	const presenceOf = (mac: string, remote: Remote) => reachable(mac) ? remote.presence : "unreachable";
 	const here = () => signals().catch(() => {
 		throw new Error("This Mac's lock state could not be read.");
 	});
