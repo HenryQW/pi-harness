@@ -16,7 +16,10 @@ echo identity=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice | /usr/bin/awk -F
 
 // The Bonjour name (System Settings > Sharing). os.hostname() can be a DHCP name that changes with the network.
 export function localHostName(read = () => execFileSync("/usr/sbin/scutil", ["--get", "LocalHostName"], { encoding: "utf8", timeout: 5000 })): string {
-	const name = read().trim();
+	let name = "";
+	try {
+		name = read().trim();
+	} catch {}
 	if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/.test(name)) throw new Error("This Mac has no valid LocalHostName. Set one in System Settings > General > Sharing.");
 	return name;
 }

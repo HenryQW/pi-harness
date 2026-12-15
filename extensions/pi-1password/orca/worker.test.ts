@@ -8,7 +8,7 @@ import { NativeTerminal } from "../src/native.ts";
 import { listScript } from "../src/operations.ts";
 import { type Presence, readSignals, type Signals } from "./presence.ts";
 import { parseJob, parseResponse, type Status } from "./protocol.ts";
-import activate, { callHubCli, FORGET_MS, NEXT_HOLD_MS } from "./worker.ts";
+import activate, { callHubCli, FORGET_MS, NEXT_HOLD_MS, PRESENCE_MS } from "./worker.ts";
 
 const identity = "01234567-89ab-cdef-0123-456789abcdef";
 const self = "this-mac";
@@ -19,7 +19,7 @@ const row = { id: "i1", title: "Login", category: "LOGIN", vault: { id: "v1", na
 const items = { operation: "items", vault: "Work" };
 const hubConfig = { role: "hub", pollers: [remote] };
 
-type Options = { terminal?: NativeTerminal; signals?: () => Promise<Signals>; callHub?: Parameters<typeof activate>[4]; store?: Record<string, unknown> };
+type Options = { terminal?: NativeTerminal; signals?: () => Promise<Signals>; name?: (() => string) | null; callHub?: Parameters<typeof activate>[4]; store?: Record<string, unknown> };
 
 function host(t: TestContext, options: Options = {}) {
 	const handlers = new Map<string, (input: unknown, context: unknown) => Promise<unknown>>();
@@ -41,7 +41,7 @@ function host(t: TestContext, options: Options = {}) {
 		log(message: string) { logs.push(message); },
 		host: { async call(method: string, params: unknown) { assert.equal(method, "statusBar.update"); bars.push(params); return { ok: true }; } },
 	} as unknown as Parameters<typeof activate>[0];
-	activate(orca, options.terminal ?? new NativeTerminal(), read, self, options.callHub);
+	activate(orca, options.terminal ?? new NativeTerminal(), read, options.name === null ? undefined : options.name ?? (() => self), options.callHub);
 	const call = (name: string, input?: unknown, signal = new AbortController().signal) => handlers.get(name)!(input, { panel: { id: "p", surface: "panel", contributionId: "op-approval" }, signal });
 	const status = () => call("status") as Promise<Status>;
 	return { call, status, store, posts, logs, here, read, bars };
@@ -529,4 +529,49 @@ test("a second list reuses the warm local terminal", { skip: !unlockedConsoleLog
 	console.log(`second list ms=${ms}`);
 	assert.deepEqual(answer, { approvalMac: self, rows: [{ id: "v1", name: "Vault" }] });
 	assert.ok(ms < 1500, `second list took ${ms} ms`);
+});
+
+test("automatic counts a busy poller's old presence as unreachable", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { terminal } = fakeTerminal(t, () => "{}");
+	const { call, status, here } = host(t, { terminal, signals: async () => ({ ...here, locked: "yes" }), store: { config: hubConfig } });
+	const waiting = next(call);
+	await flush();
+	const first = call("list", { operation: "vaults" });
+	const asked = await waiting;
+	await call("approver.done", { id: asked.job!.id, presence: present });
+	const { job } = await next(call);
+	assert.equal(job?.kind, "run");
+	t.mock.timers.tick(PRESENCE_MS - 1);
+	assert.equal((await status()).auto.why[remote], "present");
+	t.mock.timers.tick(1);
+	assert.equal((await status()).auto.why[remote], "unreachable");
+	await assert.rejects(call("list", { operation: "vaults" }), { code: "conflict", message: /No Mac is in use/ });
+	await call("approver.done", { id: job!.id, output: JSON.stringify({ result: [] }) });
+	assert.deepEqual(await first, { approvalMac: remote, rows: [] });
+});
+
+test("a config saved in the old shape still loads, and a bad one gives a clear error", async (t) => {
+	const old = host(t, { store: { config: { role: "hub" } } });
+	assert.deepEqual(await old.call("select", { mode: self }), { mode: self });
+	assert.deepEqual((await old.status()).config, { role: "hub", pollers: [] });
+	const bad = host(t, { store: { config: { role: "hub", pollers: "second-mac" } } });
+	await assert.rejects(bad.status(), { code: "conflict", message: "The saved op-approval config is not valid. Send a new one with the config request." });
+	assert.deepEqual(await bad.call("config", hubConfig), hubConfig);
+	assert.deepEqual((await bad.status()).config, hubConfig);
+});
+
+test("a refused Mac name fails only the calls that need it", async (t) => {
+	const { terminal, run } = fakeTerminal(t, () => "{}");
+	const reason = "This Mac has no valid LocalHostName. Set one in System Settings > General > Sharing.";
+	const { call } = host(t, { terminal, name: () => { throw new Error(reason); } });
+	await assert.rejects(call("list", { operation: "vaults" }), { message: reason });
+	assert.deepEqual(await call("config", hubConfig), hubConfig);
+	assert.equal(run.mock.callCount(), 0);
+});
+
+test("activate with the default name reader starts, and status gives the name or a clear error", async (t) => {
+	const { status } = host(t, { name: null });
+	const answer = await status().then((s) => s.self, (error: Error) => error.message);
+	assert.match(answer, /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$|^This Mac has no valid LocalHostName\./);
 });

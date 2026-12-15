@@ -14,6 +14,8 @@ export const SERVE_MS = 105_000;
 export const POLLER_RUN_MS = RUN_MS - 10_000;
 export const SEEN_MS = 10_000;
 export const FORGET_MS = 10 * 60_000;
+// An idle poller reports its presence at least every NEXT_HOLD_MS; two missed reports make it stale.
+export const PRESENCE_MS = 2 * NEXT_HOLD_MS;
 
 const exec = promisify(execFile);
 type CallHub = (hub: string, name: string, data: unknown, ms: number, signal?: AbortSignal) => Promise<unknown>;
@@ -71,7 +73,7 @@ function waitOrWake(ms: number, signal: AbortSignal, waiters?: Set<() => void>):
 
 const strip = ({ identity: _, ...presence }: Signals): Presence => presence;
 
-export default function activate(orca: OrcaWorkerApi, terminal = new NativeTerminal(), signals = readSignals, self = localHostName(), callHub: CallHub = callHubCli) {
+export default function activate(orca: OrcaWorkerApi, terminal = new NativeTerminal(), signals = readSignals, readName = localHostName, callHub: CallHub = callHubCli) {
 	const remotes = new Map<string, Remote>();
 	const jobs = new Map<string, HubJob>();
 	const cancelled = new Map<string, number>();
@@ -81,6 +83,9 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 	let poller: AbortController | undefined;
 	let chain: Promise<unknown> = Promise.resolve();
 
+	let name: string | undefined;
+	// Read on first use, so a refused name fails only the calls that need it, not the activation.
+	const self = () => name ??= readName();
 	const changed = () => orca.panels.post("state", {});
 	// A status bar item also makes Orca keep this worker running, so a poller is not reaped while idle.
 	const bar = () => {
@@ -91,6 +96,7 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 	const busy = (mac: string) => [...jobs.values()].some((entry) => entry.mac === mac && entry.taken && entry.job.kind === "run");
 	const recent = (mac: string) => Date.now() - (remotes.get(mac)?.at ?? Number.NEGATIVE_INFINITY) < SEEN_MS;
 	const reachable = (mac: string) => !!remotes.get(mac)?.waiters.size || busy(mac) || recent(mac);
+	const presenceOf = (mac: string, remote: Remote) => reachable(mac) && Date.now() - remote.at < PRESENCE_MS ? remote.presence : "unreachable";
 	const here = () => signals().catch(() => {
 		throw new Error("This Mac's lock state could not be read.");
 	});
@@ -98,7 +104,15 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 		const stored = await orca.storage.get("mode");
 		return typeof stored === "string" ? stored : "auto";
 	};
-	const config = async (): Promise<Config> => (await orca.storage.get("config") as Config | null) ?? { role: "hub", pollers: [] };
+	const config = async (): Promise<Config> => {
+		const stored = await orca.storage.get("config");
+		if (stored === null || stored === undefined) return { role: "hub", pollers: [] };
+		try {
+			return parseConfig(stored);
+		} catch {
+			throw fail("The saved op-approval config is not valid. Send a new one with the config request.", "conflict");
+		}
+	};
 	const pollers = async () => {
 		const current = await config();
 		return current.role === "hub" ? current.pollers : [];
@@ -111,7 +125,7 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 
 	async function runLocal(script: string, signal: AbortSignal, known?: Signals): Promise<string> {
 		const { identity } = known ?? await here();
-		const entry: Pending = { mac: self, state: "queued" };
+		const entry: Pending = { mac: self(), state: "queued" };
 		local.push(entry);
 		changed();
 		try {
@@ -180,9 +194,9 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 
 	async function choose(signal: AbortSignal): Promise<{ mac: string; known?: Signals }> {
 		forget(await pollers());
-		const others = Promise.all([...remotes].map(async ([mac, remote]) => [mac, remote.waiters.size ? await ask(mac, signal) : reachable(mac) ? remote.presence : "unreachable"] as const));
+		const others = Promise.all([...remotes].map(async ([mac, remote]) => [mac, remote.waiters.size ? await ask(mac, signal) : presenceOf(mac, remote)] as const));
 		const known = await signals().catch(() => undefined);
-		const result = pick({ [self]: known ?? "lock state could not be read", ...Object.fromEntries(await others) });
+		const result = pick({ [self()]: known ?? "lock state could not be read", ...Object.fromEntries(await others) });
 		if (!result.mac) throw fail(`No Approval Mac was picked: ${result.reason} Unlock a Mac, or choose one in the 1Password approval panel.`, "conflict");
 		return { mac: result.mac, known };
 	}
@@ -204,9 +218,9 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 			const selected = await mode();
 			let known: Signals | undefined;
 			if (selected === "auto") ({ mac, known } = await choose(signal));
-			else if (selected !== self && !(await pollers()).includes(selected)) throw fail(`${selected} is not a poller of this hub. Choose another Mac in the 1Password approval panel.`, "conflict");
+			else if (selected !== self() && !(await pollers()).includes(selected)) throw fail(`${selected} is not a poller of this hub. Choose another Mac in the 1Password approval panel.`, "conflict");
 			else mac = selected;
-			const output = mac === self ? await runLocal(prepared.script, signal, known) : await runRemote(mac, prepared.request, signal);
+			const output = mac === self() ? await runLocal(prepared.script, signal, known) : await runRemote(mac, prepared.request, signal);
 			const value = prepared.answer(parseResponse(output, prepared.field));
 			lastError = null;
 			return { approvalMac: mac, [prepared.key]: value };
@@ -249,7 +263,7 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 		const presence = () => signals().catch(() => parseSignals("")).then(strip);
 		while (!stop.aborted) {
 			try {
-				const job = parseJob(await callHub(hub, "approver.next", { mac: self, presence: await presence() }, 30_000, stop));
+				const job = parseJob(await callHub(hub, "approver.next", { mac: self(), presence: await presence() }, 30_000, stop));
 				report(true, null);
 				if (job && !stop.aborted) await callHub(hub, "approver.done", job.kind === "presence" ? { id: job.id, presence: await presence() } : await answer(hub, job, stop), 10_000, stop);
 			} catch (error) {
@@ -278,7 +292,7 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 
 	orca.panels.handle("approver.next", async (input, { signal }) => {
 		const { mac, presence } = parseNext(input);
-		if (mac === self) throw fail(`${mac} is this Mac. Serve it from another Mac.`, "invalid_params");
+		if (mac === self()) throw fail(`${mac} is this Mac. Serve it from another Mac.`, "invalid_params");
 		const allowed = await pollers();
 		if (!allowed.includes(mac)) throw fail(`${mac} is not a poller of this hub. Add it to the hub config.`, "invalid_params");
 		forget(allowed);
@@ -310,7 +324,7 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 		return { cancelled: cancelled.delete(id) };
 	});
 	orca.panels.handle("select", async (input) => {
-		const selected = parseSelect(input, [self, ...await pollers()]);
+		const selected = parseSelect(input, [self(), ...await pollers()]);
 		await orca.storage.set("mode", selected.mode);
 		changed();
 		return selected;
@@ -327,13 +341,12 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 		forget(await pollers());
 		const read = await signals().catch(() => undefined);
 		const now = Date.now();
-		const known = (mac: string, remote: Remote) => reachable(mac) ? remote.presence : "unreachable";
 		return {
-			self,
+			self: self(),
 			config: await config(),
 			mode: await mode(),
 			here: strip(read ?? parseSignals("")),
-			auto: pick({ [self]: read ?? "lock state could not be read", ...Object.fromEntries([...remotes].map(([mac, remote]) => [mac, known(mac, remote)])) }),
+			auto: pick({ [self()]: read ?? "lock state could not be read", ...Object.fromEntries([...remotes].map(([mac, remote]) => [mac, presenceOf(mac, remote)])) }),
 			lastError,
 			remotes: Object.fromEntries([...remotes].map(([mac, remote]) => [mac, { secondsAgo: Math.round((now - remote.at) / 1000), reachable: reachable(mac), presence: remote.presence }])),
 			pending: [...local, ...[...jobs.values()].filter((entry) => entry.job.kind === "run").map((entry): Pending => ({ mac: entry.mac, state: entry.taken ? "running" : "queued" }))],
