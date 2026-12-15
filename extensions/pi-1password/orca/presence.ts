@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 
-export type Presence = { console: string; user: string; locked: "yes" | "no"; lid_closed: "yes" | "no"; hid_idle_s: string; vnc_peers: string; ips: string };
+export type Presence = { console: string; user: string; locked: "yes" | "no"; lid_closed: "yes" | "no"; hid_idle_s: string; vnc_peers: string };
 export type Signals = Presence & { identity: string };
 export type Pick = { mac: string | null; reason: string; why: Record<string, string> };
 
@@ -12,7 +12,6 @@ echo user=$(/usr/bin/id -un)
 echo hid_idle_s=$(/usr/sbin/ioreg -c IOHIDSystem | /usr/bin/awk '/HIDIdleTime/ {printf "%d", $NF/1000000000; exit}')
 echo lid_closed=$(/usr/sbin/ioreg -r -k AppleClamshellState -d1 | /usr/bin/awk '/AppleClamshellState/{print ($NF=="Yes")?"yes":"no"; exit}')
 echo vnc_peers=$(/usr/sbin/netstat -anp tcp | /usr/bin/awk '$4 ~ /\.5900$/ && $6=="ESTABLISHED"{sub(/\.[0-9]+$/,"",$5); print $5}' | /usr/bin/sort -u | /usr/bin/tr '\n' ',')
-echo ips=$(/sbin/ifconfig | /usr/bin/awk '$1=="inet" && $2 !~ /^127\./ {print $2}' | /usr/bin/tr '\n' ',')
 echo identity=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice | /usr/bin/awk -F '"' '$2 == "IOPlatformUUID" {print $4}')`;
 
 // The Bonjour name (System Settings > Sharing). os.hostname() can be a DHCP name that changes with the network.
@@ -37,7 +36,6 @@ export function parseSignals(output: string): Signals {
 		lid_closed: facts.get("lid_closed") === "yes" ? "yes" : "no",
 		hid_idle_s: text("hid_idle_s"),
 		vnc_peers: text("vnc_peers"),
-		ips: text("ips"),
 		identity: text("identity"),
 	};
 }
@@ -48,11 +46,8 @@ export function pick(macs: Record<string, Presence | string>): Pick {
 	const why: Record<string, string> = {};
 	const known = Object.entries(macs).filter((entry): entry is [string, Presence] => typeof entry[1] !== "string");
 	for (const [mac, p] of Object.entries(macs)) {
-		why[mac] = typeof p === "string" ? p : !p.user || p.console !== p.user ? "not at the console" : p.locked !== "no" ? "locked" : p.lid_closed !== "no" ? "lid closed" : "present";
-	}
-	for (const [mac, p] of known) {
-		const others = new Set(known.filter(([other]) => other !== mac).flatMap(([, q]) => list(q.ips)));
-		if (why[mac] === "present" && list(p.vnc_peers).some((peer) => others.has(peer))) why[mac] = "screen-shared into";
+		// Any inbound Screen Sharing peer means the person may sit elsewhere, even when that Mac is unknown or unreachable.
+		why[mac] = typeof p === "string" ? p : !p.user || p.console !== p.user ? "not at the console" : p.locked !== "no" ? "locked" : p.lid_closed !== "no" ? "lid closed" : list(p.vnc_peers).length ? "screen-shared into" : "present";
 	}
 	const left = known.filter(([mac]) => why[mac] === "present")
 		.map(([mac, p]) => ({ mac, idle: /^\d{1,9}$/.test(p.hid_idle_s) ? Number(p.hid_idle_s) : Number.NaN }))

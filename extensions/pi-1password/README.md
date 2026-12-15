@@ -109,7 +109,7 @@ The hub sends only the tool name and its input. The poller builds the `op` comma
 | `action` | MCP tool | Run one previously authorized named action. Returns completion status only. |
 | 1Password approval | Orca panel | Choose Automatic or one Mac. See each Mac's presence, a waiting request, and the last failure. A poller also shows its link to the hub. |
 
-No tool reads a secret value. Automatic uses a Mac only when your login is at its console, the screen is unlocked and the lid is open. A Mac that another known Mac screen-shares into does not count. When more than one Mac is left, Automatic picks the Mac with the most recent input. Each other Mac must be idle at least 60 s longer.
+No tool reads a secret value. Automatic uses a Mac only when your login is at its console, the screen is unlocked and the lid is open. A Mac with an open Screen Sharing session into it does not count, because you may sit at another Mac. When more than one Mac is left, Automatic picks the Mac with the most recent input. Each other Mac must be idle at least 60 s longer.
 
 Otherwise a request fails at once. Choose a Mac in the panel to skip that check.
 

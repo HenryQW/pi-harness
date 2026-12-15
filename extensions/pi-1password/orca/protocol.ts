@@ -22,7 +22,7 @@ export type Status = {
 };
 
 const grantIssues = new Set(["access", "json", "name", "fields", "account", "reference", "header", "url"]);
-const presenceKeys = ["console", "user", "locked", "lid_closed", "hid_idle_s", "vnc_peers", "ips"];
+const presenceKeys = ["console", "user", "locked", "lid_closed", "hid_idle_s", "vnc_peers"];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const macName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // No leading "-": the hub name goes to the orca command line after --environment.

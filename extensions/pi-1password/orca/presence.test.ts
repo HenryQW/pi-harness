@@ -4,10 +4,10 @@ import { localHostName, parseSignals, pick, type Presence } from "./presence.ts"
 
 const hubIp = "192.0.2.1";
 const secondIp = "198.51.100.2";
-const at = (ips: string, over: Partial<Presence> = {}): Presence =>
-	({ console: "person", user: "person", locked: "no", lid_closed: "no", hid_idle_s: "3", vnc_peers: "", ips: `${ips},`, ...over });
-const hub = (over: Partial<Presence> = {}) => at(hubIp, over);
-const second = (over: Partial<Presence> = {}) => at(secondIp, over);
+const at = (over: Partial<Presence> = {}): Presence =>
+	({ console: "person", user: "person", locked: "no", lid_closed: "no", hid_idle_s: "3", vnc_peers: "", ...over });
+const hub = at;
+const second = at;
 
 test("automatic picks the Mac the person sits at", () => {
 	const cases: [string, Record<string, Presence | string>, string | null, string, Record<string, string>][] = [
@@ -23,6 +23,10 @@ test("automatic picks the Mac the person sits at", () => {
 			null, "No Mac is in use.", { "hub-mac": "screen-shared into", "second-mac": "locked" }],
 		["both used in the last 60 s", { "hub-mac": hub({ hid_idle_s: "30" }), "second-mac": second({ hid_idle_s: "40" }) },
 			null, "More than one Mac was used in the last 60 s.", { "hub-mac": "present", "second-mac": "present" }],
+		["hub-mac screen-shared from an unreachable second-mac", { "hub-mac": hub({ vnc_peers: `${secondIp},` }), "second-mac": "unreachable" },
+			null, "No Mac is in use.", { "hub-mac": "screen-shared into", "second-mac": "unreachable" }],
+		["hub-mac screen-shared from an unknown peer", { "hub-mac": hub({ vnc_peers: "203.0.113.9," }) },
+			null, "No Mac is in use.", { "hub-mac": "screen-shared into" }],
 		["hub-mac locked and second-mac unreachable", { "hub-mac": hub({ locked: "yes" }), "second-mac": "unreachable" },
 			null, "No Mac is in use.", { "hub-mac": "locked", "second-mac": "unreachable" }],
 		["another user at the console", { "hub-mac": hub({ console: "someone-else" }) },
@@ -37,8 +41,8 @@ test("a missing or unknown lock value reads as locked", () => {
 	assert.equal(parseSignals("console=someone\nlid_closed=no").locked, "yes");
 	assert.equal(parseSignals("locked=maybe").locked, "yes");
 	assert.equal(parseSignals("locked=no").locked, "no");
-	assert.deepEqual(parseSignals("user=person\nvnc_peers=198.51.100.2,\nips=192.0.2.1,"), {
-		console: "", user: "person", locked: "yes", lid_closed: "no", hid_idle_s: "", vnc_peers: "198.51.100.2,", ips: "192.0.2.1,", identity: "",
+	assert.deepEqual(parseSignals("user=person\nvnc_peers=198.51.100.2,"), {
+		console: "", user: "person", locked: "yes", lid_closed: "no", hid_idle_s: "", vnc_peers: "198.51.100.2,", identity: "",
 	});
 });
 

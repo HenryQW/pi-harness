@@ -13,7 +13,7 @@ import activate, { callHubCli, FORGET_MS, NEXT_HOLD_MS } from "./worker.ts";
 const identity = "01234567-89ab-cdef-0123-456789abcdef";
 const self = "this-mac";
 const remote = "second-mac";
-const away: Presence = { console: "person", user: "person", locked: "yes", lid_closed: "no", hid_idle_s: "3", vnc_peers: "", ips: "198.51.100.2," };
+const away: Presence = { console: "person", user: "person", locked: "yes", lid_closed: "no", hid_idle_s: "3", vnc_peers: "" };
 const present: Presence = { ...away, locked: "no" };
 const row = { id: "i1", title: "Login", category: "LOGIN", vault: { id: "v1", name: "Work" } };
 const items = { operation: "items", vault: "Work" };
@@ -26,7 +26,7 @@ function host(t: TestContext, options: Options = {}) {
 	const store = new Map<string, unknown>(Object.entries(options.store ?? {}));
 	const posts: [string, unknown][] = [];
 	const logs: string[] = [];
-	const here: Signals = { ...present, ips: "192.0.2.1,", identity };
+	const here: Signals = { ...present, identity };
 	const read = t.mock.fn(options.signals ?? (async () => ({ ...here })));
 	const orca = {
 		panels: {
@@ -126,7 +126,7 @@ test("status names this Mac and its presence without running op", async (t) => {
 	const { terminal, run } = fakeTerminal(t, () => "{}");
 	const { status } = host(t, { terminal });
 	assert.deepEqual(await status(), {
-		self, config: { role: "hub", pollers: [] }, mode: "auto", here: { ...present, ips: "192.0.2.1," },
+		self, config: { role: "hub", pollers: [] }, mode: "auto", here: present,
 		auto: { mac: self, reason: `${self} is the only Mac in use.`, why: { [self]: "present" } },
 		lastError: null, remotes: {}, pending: [], link: null,
 	});
@@ -514,7 +514,8 @@ test("a second list reuses the warm local terminal", { skip: !unlockedConsoleLog
 	t.after(() => terminal.close());
 	const run = terminal.run.bind(terminal);
 	terminal.run = (target, mac) => run(target, mac, `printf '%s' '{"result":[{"id":"v1","name":"Vault"}]}'`);
-	const { call } = host(t, { terminal, signals: readSignals });
+	// A Screen Sharing session into this Mac would stop Automatic; this test is about the terminal only.
+	const { call } = host(t, { terminal, signals: async () => ({ ...await readSignals(), vnc_peers: "" }) });
 	await call("list", { operation: "vaults" });
 	const started = performance.now();
 	const answer = await call("list", { operation: "vaults" });
