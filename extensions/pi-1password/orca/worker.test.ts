@@ -577,6 +577,33 @@ test("a busy poller's idle time ages, so a Mac the person left is not picked", a
 	assert.deepEqual(await first, { approvalMac: remote, rows: [] });
 });
 
+test("a finished job does not reset the age of the poller's presence", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const { terminal, run } = fakeTerminal(t, () => "{}");
+	const { call, here } = host(t, { terminal, signals: async () => ({ ...here, hid_idle_s: "70" }), store: { config: hubConfig } });
+	const waiting = next(call);
+	await flush();
+	const first = call("list", { operation: "vaults" });
+	const asked = await waiting;
+	await call("approver.done", { id: asked.job!.id, presence: { ...present, hid_idle_s: "1" } });
+	const taken = await next(call);
+	t.mock.timers.tick(90_000);
+	await call("approver.done", { id: taken.job!.id, output: JSON.stringify({ result: [] }) });
+	assert.deepEqual(await first, { approvalMac: remote, rows: [] });
+	const second = track(call("list", { operation: "vaults" }));
+	await flush();
+	assert.equal(second.settled, true, "the second request queued on the poller");
+	await assert.rejects(second.promise, { code: "conflict", message: /More than one Mac was used in the last 60 s/ });
+	assert.equal(run.mock.callCount(), 0);
+});
+
+test("a poller idle time that is not a number is not aged into one", async (t) => {
+	const { call, status, here } = host(t, { signals: async () => ({ ...here, hid_idle_s: "600" }), store: { config: hubConfig } });
+	void call("approver.next", { mac: remote, presence: { ...present, hid_idle_s: "" } }).catch(() => {});
+	await flush();
+	assert.equal((await status()).auto.mac, null);
+});
+
 test("an idle poller not seen for SEEN_MS counts as unreachable", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
 	const { call, status } = host(t, { store: { config: hubConfig } });

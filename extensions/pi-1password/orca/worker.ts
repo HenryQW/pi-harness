@@ -20,7 +20,7 @@ type CallHub = (hub: string, name: string, data: unknown, ms: number, signal?: A
 type Prepared = { request: Request; script: string; field: Field; key: "rows" | "actions" | "completed"; answer: (value: unknown) => unknown };
 type Pending = Status["pending"][number];
 type HubJob = { id: string; mac: string; job: Job; taken: boolean; watchers: Set<() => void>; take(): void; settle(done: Done): void };
-type Remote = { presence: Presence; at: number; waiters: Set<() => void> };
+type Remote = { presence: Presence; presenceAt: number; at: number; waiters: Set<() => void> };
 
 export async function callHubCli(hub: string, name: string, data: unknown, ms: number, signal?: AbortSignal): Promise<unknown> {
 	const orcaCli = process.env.ORCA_CLI_COMMAND || "/Applications/Orca.app/Contents/Resources/bin/orca";
@@ -94,11 +94,11 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 	const busy = (mac: string) => [...jobs.values()].some((entry) => entry.mac === mac && entry.taken && entry.job.kind === "run");
 	const recent = (mac: string) => Date.now() - (remotes.get(mac)?.at ?? Number.NEGATIVE_INFINITY) < SEEN_MS;
 	const reachable = (mac: string) => !!remotes.get(mac)?.waiters.size || busy(mac) || recent(mac);
-	// An idle poller counts only while seen in the last SEEN_MS. A busy one keeps its last presence, with its idle time aged by the report's age.
+	// An idle poller counts only while seen in the last SEEN_MS. A busy one keeps its last presence, with its idle time aged since that presence came.
 	const presenceOf = (mac: string, remote: Remote): Presence | string => {
 		if (!reachable(mac)) return "unreachable";
 		const idle = remote.presence.hid_idle_s;
-		return /^\d{1,9}$/.test(idle) ? { ...remote.presence, hid_idle_s: String(Number(idle) + Math.floor((Date.now() - remote.at) / 1000)) } : remote.presence;
+		return /^\d{1,9}$/.test(idle) ? { ...remote.presence, hid_idle_s: String(Number(idle) + Math.floor((Date.now() - remote.presenceAt) / 1000)) } : remote.presence;
 	};
 	const here = () => signals().catch(() => {
 		throw new Error("This Mac's lock state could not be read.");
@@ -191,7 +191,7 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 
 	const ask = (mac: string, signal: AbortSignal): Promise<Presence | string> => send(mac, { kind: "presence" }, signal, PICKUP_MS).then((done) => {
 		if (!("presence" in done)) return "unreachable";
-		Object.assign(remotes.get(mac)!, { presence: done.presence, at: Date.now() });
+		Object.assign(remotes.get(mac)!, { presence: done.presence, presenceAt: Date.now(), at: Date.now() });
 		return done.presence;
 	}, () => "unreachable");
 
@@ -299,8 +299,8 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 		const allowed = await pollers();
 		if (!allowed.includes(mac)) throw fail(`${mac} is not a poller of this hub. Add it to the hub config.`, "invalid_params");
 		forget(allowed);
-		const remote = remotes.get(mac) ?? { presence, at: 0, waiters: new Set<() => void>() };
-		Object.assign(remote, { presence, at: Date.now() });
+		const remote = remotes.get(mac) ?? { presence, presenceAt: 0, at: 0, waiters: new Set<() => void>() };
+		Object.assign(remote, { presence, presenceAt: Date.now(), at: Date.now() });
 		if (!remotes.has(mac)) {
 			remotes.set(mac, remote);
 			changed();
