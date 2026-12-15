@@ -13,6 +13,7 @@ const manifest = {
 	main: "orca/worker.ts",
 	contributes: {
 		panels: [{ id: "op-approval", title: "1Password approval", icon: "blocks", entry: "orca/panel/index.html" }],
+		statusBarItems: [{ id: "link", text: "1Password", icon: "link", tooltip: "1Password approval: the link of this Mac to the hub" }],
 	},
 	capabilities: [{ kind: "storage:own" }],
 };

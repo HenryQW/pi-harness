@@ -26,6 +26,7 @@ function host(t: TestContext, options: Options = {}) {
 	const store = new Map<string, unknown>(Object.entries(options.store ?? {}));
 	const posts: [string, unknown][] = [];
 	const logs: string[] = [];
+	const bars: unknown[] = [];
 	const here: Signals = { ...present, identity };
 	const read = t.mock.fn(options.signals ?? (async () => ({ ...here })));
 	const orca = {
@@ -38,11 +39,12 @@ function host(t: TestContext, options: Options = {}) {
 			async set(key: string, value: unknown) { store.set(key, value); },
 		},
 		log(message: string) { logs.push(message); },
+		host: { async call(method: string, params: unknown) { assert.equal(method, "statusBar.update"); bars.push(params); return { ok: true }; } },
 	} as unknown as Parameters<typeof activate>[0];
 	activate(orca, options.terminal ?? new NativeTerminal(), read, self, options.callHub);
 	const call = (name: string, input?: unknown, signal = new AbortController().signal) => handlers.get(name)!(input, { panel: { id: "p", surface: "panel", contributionId: "op-approval" }, signal });
 	const status = () => call("status") as Promise<Status>;
-	return { call, status, store, posts, logs, here, read };
+	return { call, status, store, posts, logs, here, read, bars };
 }
 
 function fakeTerminal(t: TestContext, response: () => string) {
@@ -242,8 +244,10 @@ test("a poller runs only the script prepare builds and answers a bad job with an
 		if (answer instanceof Error) throw answer;
 		return answer ?? new Promise(() => {});
 	};
-	const { call, status, logs, here } = host(t, { terminal, callHub, store: { config: { role: "poller", hub: "hub-mac" } } });
+	const { call, status, logs, here , bars } = host(t, { terminal, callHub, store: { config: { role: "poller", hub: "hub-mac" } } });
 	await flush();
+	const item = (text: string, tone: string) => ({ id: "link", visible: true, icon: "link", text, tone });
+	assert.deepEqual(bars, [item("1Password linking", "warning"), item("1Password not linked", "warning")]);
 	assert.deepEqual(logs, ["Serving hub-mac failed: hub-mac did not answer."]);
 	const failed = (await status()).link;
 	assert.deepEqual({ ...failed, at: typeof failed?.at }, { hub: "hub-mac", ok: false, at: "number", error: "hub-mac did not answer." });
@@ -264,7 +268,9 @@ test("a poller runs only the script prepare builds and answers a bad job with an
 	assert.equal(run.mock.callCount(), 1);
 	assert.deepEqual(run.mock.calls[0].arguments.slice(0, 3), ["local", identity, listScript(items)]);
 	assert.equal((await status()).link?.ok, true);
+	assert.deepEqual(bars.at(-1), item("1Password linked", "success"));
 	assert.deepEqual(await call("config", { role: "hub" }), { role: "hub", pollers: [] });
+	assert.deepEqual(bars.at(-1), { id: "link", visible: false });
 	assert.equal((await status()).link, null);
 });
 

@@ -19,6 +19,14 @@
         "entry": "orca/panel/index.html"
       }
     ],
+    "statusBarItems": [
+      {
+        "id": "link",
+        "text": "1Password",
+        "icon": "link",
+        "tooltip": "1Password approval: the link of this Mac to the hub"
+      }
+    ],
     "mcpServers": [
       {
         "name": "op-approval",

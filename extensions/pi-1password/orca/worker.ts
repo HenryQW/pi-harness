@@ -82,6 +82,12 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 	let chain: Promise<unknown> = Promise.resolve();
 
 	const changed = () => orca.panels.post("state", {});
+	// A status bar item also makes Orca keep this worker running, so a poller is not reaped while idle.
+	const bar = () => {
+		const item = !link ? { id: "link", visible: false } : { id: "link", visible: true, icon: "link" as const,
+			text: link.ok ? "1Password linked" : link.at === null ? "1Password linking" : "1Password not linked", tone: link.ok ? "success" as const : "warning" as const };
+		void orca.host.call("statusBar.update", item).catch((error: Error) => orca.log(`The status bar could not be updated: ${error.message}`));
+	};
 	const busy = (mac: string) => [...jobs.values()].some((entry) => entry.mac === mac && entry.taken && entry.job.kind === "run");
 	const recent = (mac: string) => Date.now() - (remotes.get(mac)?.at ?? Number.NEGATIVE_INFINITY) < SEEN_MS;
 	const reachable = (mac: string) => !!remotes.get(mac)?.waiters.size || busy(mac) || recent(mac);
@@ -235,7 +241,10 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 			if (stop.aborted) return;
 			const was = link;
 			link = { hub, ok, at: Date.now(), error };
-			if (was?.ok !== ok || was.error !== error) changed();
+			if (was?.ok !== ok || was.error !== error) {
+				changed();
+				bar();
+			}
 		};
 		const presence = () => signals().catch(() => parseSignals("")).then(strip);
 		while (!stop.aborted) {
@@ -262,6 +271,7 @@ export default function activate(orca: OrcaWorkerApi, terminal = new NativeTermi
 			link = { hub: next.hub, ok: false, at: null, error: null };
 			void poll(next.hub, poller.signal);
 		}
+		bar();
 	}
 
 	for (const tool of ["list", "actions", "action"]) orca.panels.handle(tool, (input, { signal }) => serve(tool, input, signal));
