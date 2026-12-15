@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseSignals, pick, type Presence } from "./presence.ts";
+import { localHostName, parseSignals, pick, type Presence } from "./presence.ts";
 
 const hubIp = "192.0.2.1";
 const secondIp = "198.51.100.2";
@@ -40,4 +40,9 @@ test("a missing or unknown lock value reads as locked", () => {
 	assert.deepEqual(parseSignals("user=person\nvnc_peers=198.51.100.2,\nips=192.0.2.1,"), {
 		console: "", user: "person", locked: "yes", lid_closed: "no", hid_idle_s: "", vnc_peers: "198.51.100.2,", ips: "192.0.2.1,", identity: "",
 	});
+});
+
+test("the Mac name is the LocalHostName, and a bad one fails", () => {
+	assert.equal(localHostName(() => "Second-Mac\n"), "Second-Mac");
+	for (const bad of ["", "\n", "Mac.lan\n", "-mac\n"]) assert.throws(() => localHostName(() => bad), /no valid LocalHostName/, JSON.stringify(bad));
 });

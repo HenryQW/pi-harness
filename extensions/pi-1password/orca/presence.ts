@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 
 export type Presence = { console: string; user: string; locked: "yes" | "no"; lid_closed: "yes" | "no"; hid_idle_s: string; vnc_peers: string; ips: string };
@@ -14,6 +14,13 @@ echo lid_closed=$(/usr/sbin/ioreg -r -k AppleClamshellState -d1 | /usr/bin/awk '
 echo vnc_peers=$(/usr/sbin/netstat -anp tcp | /usr/bin/awk '$4 ~ /\.5900$/ && $6=="ESTABLISHED"{sub(/\.[0-9]+$/,"",$5); print $5}' | /usr/bin/sort -u | /usr/bin/tr '\n' ',')
 echo ips=$(/sbin/ifconfig | /usr/bin/awk '$1=="inet" && $2 !~ /^127\./ {print $2}' | /usr/bin/tr '\n' ',')
 echo identity=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice | /usr/bin/awk -F '"' '$2 == "IOPlatformUUID" {print $4}')`;
+
+// The Bonjour name (System Settings > Sharing). os.hostname() can be a DHCP name that changes with the network.
+export function localHostName(read = () => execFileSync("/usr/sbin/scutil", ["--get", "LocalHostName"], { encoding: "utf8", timeout: 5000 })): string {
+	const name = read().trim();
+	if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/.test(name)) throw new Error("This Mac has no valid LocalHostName. Set one in System Settings > General > Sharing.");
+	return name;
+}
 
 export async function readSignals(): Promise<Signals> {
 	const { stdout } = await exec("/bin/sh", ["-c", signalsScript], { encoding: "utf8", timeout: 5000 });

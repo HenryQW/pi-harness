@@ -1,11 +1,10 @@
 import { execFile } from "node:child_process";
-import { hostname } from "node:os";
 import { promisify } from "node:util";
 import type { OrcaWorkerApi } from "orca/worker";
 import { isActionName, metadata } from "../src/bridge.mjs";
 import { NativeTerminal } from "../src/native.ts";
 import { actionsScript, listScript } from "../src/operations.ts";
-import { parseSignals, pick, type Presence, readSignals, type Signals } from "./presence.ts";
+import { localHostName, parseSignals, pick, type Presence, readSignals, type Signals } from "./presence.ts";
 import { type Config, type Done, type Field, fail, type Job, type Link, parseConfig, parseDone, parseJob, parseNext, parseRequest, parseResponse, parseSelect, parseWatch, parseWatchAnswer, type RawRequest, type Request, type Status } from "./protocol.ts";
 
 export const PICKUP_MS = 5000;
@@ -72,7 +71,7 @@ function waitOrWake(ms: number, signal: AbortSignal, waiters?: Set<() => void>):
 
 const strip = ({ identity: _, ...presence }: Signals): Presence => presence;
 
-export default function activate(orca: OrcaWorkerApi, terminal = new NativeTerminal(), signals = readSignals, self = hostname().replace(/\.local$/, ""), callHub: CallHub = callHubCli) {
+export default function activate(orca: OrcaWorkerApi, terminal = new NativeTerminal(), signals = readSignals, self = localHostName(), callHub: CallHub = callHubCli) {
 	const remotes = new Map<string, Remote>();
 	const jobs = new Map<string, HubJob>();
 	const cancelled = new Map<string, number>();

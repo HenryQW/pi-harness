@@ -86,7 +86,7 @@ Lock 1Password to end its approvals. Exit Pi to close its SSH terminal.
 
 This folder is also an Orca plugin (`orca-plugin.json`). Its worker runs signed `op` in one local pseudo-terminal on the Approval Mac. One Touch ID then covers every Orca agent until 1Password's approval ends. It reuses the core in `src/` and does not change the Pi extension.
 
-The plugin has two roles. The **hub** is the Mac where the Orca agents run. A **poller** is a second Mac that asks the hub for requests. Load the same folder on both Macs as a development plugin. On the hub, name each poller by its host name:
+The plugin has two roles. The **hub** is the Mac where the Orca agents run. A **poller** is a second Mac that asks the hub for requests. Load the same folder on both Macs as a development plugin. On the hub, name each poller by its LocalHostName (`scutil --get LocalHostName` on that Mac):
 
 ```bash
 orca plugin dev request local.op-approval config --data '{"role":"hub","pollers":["<second Mac name>"]}'
