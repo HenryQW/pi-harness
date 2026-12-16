@@ -84,18 +84,39 @@ Lock 1Password to end its approvals. Exit Pi to close its SSH terminal.
 
 ### Orca agents
 
-This folder is also an Orca plugin (`orca-plugin.json`). Its worker runs signed `op` in one local pseudo-terminal. One Touch ID then covers every Orca agent on this Mac until 1Password's approval ends. It reuses the core in `src/` and does not change the Pi extension.
+This folder is also an Orca plugin (`orca-plugin.json`). Its worker runs signed `op` in one local pseudo-terminal on the Approval Mac. One Touch ID then covers every Orca agent until 1Password's approval ends. It reuses the core in `src/` and does not change the Pi extension.
+
+The plugin has two roles. The **hub** is the Mac where the Orca agents run. A **poller** is a second Mac that asks the hub for requests. Load the same folder on both Macs as a development plugin. On the hub, name each poller by its LocalHostName (`scutil --get LocalHostName` on that Mac):
+
+```bash
+orca plugin dev request local.op-approval config --data '{"role":"hub","pollers":["<second Mac name>"]}'
+```
+
+On the second Mac, name the hub by its saved Orca environment:
+
+```bash
+orca plugin dev request local.op-approval config --data '{"role":"poller","hub":"<hub environment name>"}'
+```
+
+A request has 105 s on the hub. The second Mac must take it in 5 s, and stops its own run after 90 s. When the agent gives up, the hub tells the second Mac, and the second Mac stops the run.
+
+The hub sends only the tool name and its input. The poller builds the `op` command itself and removes all fields except metadata before the answer leaves it.
 
 | Surface | Type | Purpose |
 | --- | --- | --- |
 | `list` | MCP tool | List vault or item metadata. Same input as `onepassword_list`. Returns `{ approvalMac, rows }`. |
-| `actions` | MCP tool | List the action grant names on this Mac. |
+| `actions` | MCP tool | List the action grant names on the Approval Mac. |
 | `action` | MCP tool | Run one previously authorized named action. Returns completion status only. |
-| 1Password approval | Orca panel | Choose Automatic or this Mac. See the Mac that shows the prompt, a waiting request, and the last failure. |
+| 1Password approval | Orca panel | Choose Automatic or one Mac. See each Mac's presence, a waiting request, and the last failure. A poller also shows its link to the hub. |
+| 1Password | Orca status bar item | On a poller, shows its link to the hub: linking, linked or not linked. Hidden on the hub. With this item, Orca keeps the worker running, so an idle poller still serves the hub. |
 
-No tool reads a secret value. Automatic picks this Mac only when its console login is yours, the screen is unlocked and the lid is open. Otherwise a request fails at once. Choose this Mac in the panel to skip that check.
+No tool reads a secret value. Automatic uses a Mac only when your login is at its console, the screen is unlocked and the lid is open. A Mac with an open Screen Sharing session into it does not count, because you may sit at another Mac. When more than one Mac is left, Automatic picks the Mac with the most recent input. Each other Mac must be idle at least 60 s longer.
 
-Load the folder as a development plugin and approve its access. It asks to run a trusted worker, to use its own storage, and adds the panel and the `op-approval` MCP server. Orca starts the MCP server in the agent's folder, so the manifest carries the relay inline as `node --input-type=module -e <one line>`. The readable source is `orca/mcp.mjs`. `node orca/build-manifest.mjs` joins its lines into the manifest, and a test checks that the manifest equals that output and runs the inline relay.
+Otherwise a request fails at once. Choose a Mac in the panel to skip that check.
+
+The hub serves only the poller names in its config. This is a name check, not proof of identity: the Orca route does not identify the caller. Any caller that can reach the hub's Orca can use a listed name. It can then take that Mac's jobs and return a false answer. A job names an operation, vault or action and holds no secret. A caller cannot read the answer of another job, and it must have the job id to answer a job.
+
+Load the folder as a development plugin and approve its access. It asks to run a trusted worker, to use its own storage, and adds the panel, the status bar item and the `op-approval` MCP server. Orca starts the MCP server in the agent's folder, so the manifest carries the relay inline as `node --input-type=module -e <one line>`. The readable source is `orca/mcp.mjs`. `node orca/build-manifest.mjs` joins its lines into the manifest, and a test checks that the manifest equals that output and runs the inline relay.
 
 An Orca bot does not get the plugin's MCP servers; add `node <checkout>/extensions/pi-1password/orca/mcp.mjs` as a bot tool. The relay calls the worker with `orca plugin dev request`, which works only for a development plugin.
 
@@ -118,7 +139,7 @@ For remote requests, Pi checks the selected Mac's hardware identity and console 
 | Approval did not complete | Check the 1Password prompt and desktop integration on the selected Mac. Use Touch ID when the prompt offers it. |
 | Approval Mac busy | Wait for the current request to finish. |
 | No action names | Ask the Mac administrator to check the protected grant file and its read access. Lists do not need that file. |
-| Orca request failed at once | Unlock this Mac, or choose it in the 1Password approval panel. The panel shows the last failure. |
+| Orca request failed at once | Unlock the Mac that you use, or choose a Mac in the 1Password approval panel. For a second Mac that is not connected, check that its Orca runs and that its poller config names the hub. The panel shows the last failure. |
 | Action discovery failed | Ask the Mac administrator to fix the reported file access, JSON format, or grant field in `actions.json`. |
 | Approved action failed | Check the account, field reference, and destination in the protected Mac-local grant. Check that the service returns a 2xx response. |
 
