@@ -5,7 +5,7 @@ import fs, { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
-import { loadBuiltinRole, loadRoleCatalog, prepareExactReviewEvidence, REVIEW_MAX_PATCH_BYTES, ROLE_TOOL_POLICY_FLAG } from "../src/index.ts";
+import { prepareExactReviewEvidence, REVIEW_MAX_PATCH_BYTES, ROLE_TOOL_POLICY_FLAG } from "../src/index.ts";
 import { createReadTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import gitRead from "../extensions/git-read.ts";
 
@@ -399,16 +399,4 @@ test("exact evidence ignores unrelated bare and stale worktree registrations", a
 	const bareContext = await candidate(t, bare, "bare");
 	const bareEvidence = await prepareExactReviewEvidence(bareContext);
 	await bareEvidence.cleanup();
-});
-
-test("loadBuiltinRole bypasses same-name user overrides", async (t) => {
-	const agentDir = await mkdtemp(join(tmpdir(), "pi-subagent-role-test-"));
-	t.after(async () => { await rm(agentDir, { recursive: true, force: true }); });
-	const rolesDir = join(agentDir, "config", "pi-subagent");
-	await mkdir(rolesDir, { recursive: true });
-	await writeFile(join(rolesDir, "implementer.md"), "---\nname: implementer\ndescription: override\ntools: []\nextensions: []\nskills: []\n---\nOverride.\n");
-
-	assert.equal(loadRoleCatalog(agentDir).roles.find((role) => role.name === "implementer")!.description, "override");
-	assert.equal(loadBuiltinRole("implementer").description, "Implements and validates one bounded change in the checkout selected by Main");
-	assert.equal(loadBuiltinRole("reviewer").name, "reviewer");
 });

@@ -1,6 +1,6 @@
 {
   "name": "@henryqw/pi-1password",
-  "version": "0.8.0",
+  "version": "0.10.0",
   "description": "Route 1Password lists and approved actions to the Mac where you can approve them.",
   "keywords": ["pi-package", "pi", "1password"],
   "type": "module",
@@ -8,8 +8,9 @@
   "license": "MIT",
   "files": ["LICENSE", "extensions", "src", "skills", "docs/on-demand-approval-flow.svg", "docs/remote-action-flow.svg", "README.md"],
   "scripts": {
-    "test": "node --test test/*.test.ts",
+    "test": "node --test test/*.test.ts orca/*.test.ts",
     "typecheck": "tsc --noEmit --allowJs --checkJs --allowImportingTsExtensions --target ES2023 --module NodeNext --moduleResolution NodeNext --skipLibCheck extensions/*.ts src/*.ts src/*.mjs test/*.test.ts",
+    "typecheck:orca": "orca plugin types . && tsc --noEmit --allowJs --allowImportingTsExtensions --target ES2023 --module NodeNext --moduleResolution NodeNext --skipLibCheck --types node,orca-worker --typeRoots .orca/types,../../node_modules/@types orca/*.ts",
     "pack:check": "npm pack --dry-run"
   },
   "peerDependencies": {

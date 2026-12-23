@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="color-scheme" content="dark" />
+		<style>
+			:root { color-scheme: dark; }
+			* { box-sizing: border-box; }
+			body { margin: 0; padding: var(--space-md); background: var(--canvas); color: var(--ink);
+				font: var(--type-body-sm) var(--font-sans); -webkit-font-smoothing: antialiased; }
+			header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); margin-bottom: var(--space-md); }
+			h1 { margin: 0; font: var(--type-card-title) var(--font-sans); letter-spacing: var(--track-card-title); }
+			h2 { margin: 0 0 var(--space-sm); font: var(--type-eyebrow) var(--font-sans); letter-spacing: var(--track-eyebrow); color: var(--ink-subtle); }
+			.badge { background: var(--surface-2); color: var(--ink-muted); font: var(--type-caption) var(--font-sans);
+				border-radius: var(--rounded-pill); padding: 2px 8px; border: 1px solid var(--hairline); white-space: nowrap; }
+			.card { background: var(--surface-1); border: 1px solid var(--hairline); border-radius: var(--rounded-lg);
+				padding: var(--space-md); margin-bottom: var(--space-sm); }
+			.options { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+			button { font: var(--type-button) var(--font-sans); border-radius: var(--rounded-md); padding: 8px 14px; cursor: pointer;
+				background: var(--surface-1); color: var(--ink-muted); border: 1px solid var(--hairline-strong); }
+			button[aria-pressed="true"] { background: var(--surface-3); color: var(--ink); border-color: var(--hairline-tertiary); }
+			button[aria-pressed="true"]::before { content: "✓ "; }
+			button.secondary { color: var(--ink); }
+			button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+			.mono { font: var(--type-mono) var(--font-mono); }
+			.rows { list-style: none; margin: 0; padding: 0; }
+			.rows li { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-sm); padding: var(--space-xs) 0; }
+			.rows li + li { border-top: 1px solid var(--hairline); }
+			.facts { color: var(--ink-muted); }
+			.label { color: var(--ink-subtle); font: var(--type-caption) var(--font-sans); }
+			.mark { white-space: nowrap; color: var(--ink-muted); }
+			.mark::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px;
+				border: 1.5px solid var(--ink-subtle); vertical-align: 0; }
+			.mark.present::before { background: var(--semantic-success); border-color: var(--semantic-success); }
+			.note { color: var(--ink-subtle); font: var(--type-caption) var(--font-sans); margin: var(--space-xs) 0 0; }
+			.state { display: flex; gap: var(--space-sm); align-items: flex-start; }
+			.state p { margin: 0; }
+			.state .title { font: var(--type-button) var(--font-sans); color: var(--ink); }
+			.waiting { border-color: var(--hairline-strong); }
+			.spin { width: 16px; height: 16px; flex: none; margin-top: 1px; border-radius: 50%;
+				border: 2px solid var(--hairline-tertiary); border-top-color: var(--ink-muted); animation: spin 1s linear infinite; }
+			@keyframes spin { to { transform: rotate(360deg); } }
+			@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+			.error { background: var(--surface-2); border-color: var(--hairline-tertiary); }
+			.error .facts { margin-top: 2px; }
+			.icon { flex: none; margin-top: 1px; }
+			footer { display: flex; justify-content: space-between; align-items: center; margin-top: var(--space-md); }
+			[hidden] { display: none !important; }
+		</style>
+	</head>
+	<body>
+		<header>
+			<h1>Approval Mac</h1>
+			<span class="badge" id="mode" aria-label="Mode">Loading</span>
+		</header>
+
+		<section class="card" aria-labelledby="choose-h">
+			<h2 id="choose-h">Touch ID shows on</h2>
+			<div class="options" role="group" aria-labelledby="choose-h" id="options"></div>
+			<p class="note" id="auto-note" hidden></p>
+		</section>
+
+		<section class="card waiting" id="waiting" role="status" aria-live="polite" hidden>
+			<div class="state">
+				<span class="spin" aria-hidden="true"></span>
+				<div>
+					<p class="title" id="waiting-title"></p>
+					<p class="facts">Approve on that Mac when Touch ID shows.</p>
+				</div>
+			</div>
+		</section>
+
+		<section class="card error" id="error" role="alert" hidden>
+			<div class="state">
+				<svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+					<circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.5" />
+					<rect x="7.25" y="3.8" width="1.5" height="5.2" rx=".75" fill="currentColor" />
+					<circle cx="8" cy="11.4" r=".95" fill="currentColor" />
+				</svg>
+				<div>
+					<p class="title">Request not approved</p>
+					<p class="facts" id="error-text"></p>
+					<p class="label" id="error-meta"></p>
+				</div>
+			</div>
+		</section>
+
+		<section class="card" aria-labelledby="macs-h">
+			<h2 id="macs-h">Macs</h2>
+			<ul class="rows" id="macs"></ul>
+			<p class="note" id="link" hidden></p>
+		</section>
+
+		<footer>
+			<span class="label">Shows no secret and no item value.</span>
+			<button class="secondary" id="refresh" type="button">Refresh</button>
+		</footer>
+
+		<script type="module">
+			import { cssVariables } from './tokens.mjs'
+			document.documentElement.style.cssText = cssVariables()
+			const $ = (id) => document.getElementById(id)
+			const el = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n }
+			const facts = (p, why) => {
+				if (why === 'unreachable') return 'not reachable'
+				const parts = [p.locked === 'yes' ? 'locked' : 'unlocked', p.lid_closed === 'yes' ? 'lid closed' : 'lid open', `idle\u00a0${p.hid_idle_s}\u00a0s`]
+				return [...(why !== 'present' && !parts.includes(why) ? [why] : []), ...parts].join(' · ')
+			}
+
+			function draw(s) {
+				$('mode').textContent = s.mode === 'auto' ? 'Automatic' : 'Manual'
+				const macs = [...new Set([s.self, ...(s.config.pollers ?? []), ...Object.keys(s.remotes)])]
+				if (s.mode !== 'auto' && !macs.includes(s.mode)) macs.push(s.mode)
+				$('options').replaceChildren(...['auto', ...macs].map((m) => {
+					const b = el('button', { type: 'button', textContent: m === 'auto' ? 'Automatic' : m === s.self ? `${m} (this Mac)` : m })
+					b.setAttribute('aria-pressed', String(s.mode === m))
+					b.addEventListener('click', () => choose(m))
+					return b
+				}))
+				const note = $('auto-note')
+				note.hidden = s.mode !== 'auto'
+				note.textContent = `Automatic picks ${s.auto.mac ?? 'no Mac'}. ${s.auto.reason}`
+				$('macs').replaceChildren(
+					...[[s.self, s.here, 'this Mac'], ...Object.entries(s.remotes).map(([m, r]) => [m, r.presence, `seen\u00a0${r.secondsAgo}\u00a0s ago`])]
+						.map(([m, p, label]) => {
+							const why = s.auto.why[m] ?? 'unreachable'
+							const mark = why === 'present' ? 'Present' : why === 'unreachable' ? 'Unreachable' : 'Away'
+							return el('li', {},
+								el('div', {}, el('div', { className: 'mono', textContent: m }), el('div', { className: 'label', textContent: `${label} · ${facts(p, why)}` })),
+								el('span', { className: `mark${mark === 'Present' ? ' present' : ''}`, textContent: mark }))
+						}))
+				const link = s.link
+				$('link').hidden = !link
+				if (link) $('link').textContent = `Serves ${link.hub}: ${link.ok ? 'connected' : link.error ? `last error ${link.error}` : 'connecting'}`
+				const job = s.pending.find((j) => j.state === 'running') ?? s.pending[0]
+				$('waiting').hidden = !job
+				$('waiting-title').textContent = !job ? '' : job.state === 'running' ? `Waiting for Touch ID on ${job.mac}` : `Sending to ${job.mac}`
+				const err = s.lastError
+				$('error').hidden = !err
+				if (err) {
+					$('error-text').textContent = err.message
+					$('error-meta').textContent = `${err.mac ?? 'no Mac'} · ${new Date(err.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+				}
+			}
+			async function refresh() { draw(await orca.plugin.request('status')) }
+			async function choose(mode) { await orca.plugin.request('select', { mode }); await refresh() }
+			orca.plugin.on?.('state', () => void refresh())
+			$('refresh').addEventListener('click', () => void refresh())
+			void refresh()
+		</script>
+	</body>
+</html>
