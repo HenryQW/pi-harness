@@ -56,7 +56,7 @@
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "@earendil-works/pi-tui": "1.8.0"
   }
 }
