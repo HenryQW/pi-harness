@@ -48,8 +48,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0
       '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
+        specifier: 1.10.0
+        version: 1.10.0
 
   extensions/pi-advisor:
     dependencies:
@@ -120,8 +120,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0
       '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
+        specifier: 1.10.0
+        version: 1.10.0
 
   extensions/pi-goal:
     dependencies:
@@ -139,8 +139,8 @@ importers:
         specifier: 1.9.0
         version: 1.9.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-tui':
-        specifier: 1.9.0
-        version: 1.9.0
+        specifier: 1.10.0
+        version: 1.10.0
 
   extensions/pi-memory:
     dependencies:
@@ -167,8 +167,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@types/proper-lockfile':
         specifier: ^4.1.4
         version: 4.1.4
@@ -195,8 +195,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0
       '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@henryqw/pi-ask-question':
         specifier: ^3.4.0
         version: link:../pi-ask-question
@@ -211,8 +211,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0
       '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
+        specifier: 1.10.0
+        version: 1.10.0
 
   extensions/pi-pr:
     dependencies:
@@ -236,8 +236,8 @@ importers:
         specifier: 1.9.0
         version: 1.9.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-tui':
-        specifier: 1.9.0
-        version: 1.9.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@types/proper-lockfile':
         specifier: ^4.1.4
         version: 4.1.4
@@ -264,8 +264,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
+        specifier: 1.10.0
+        version: 1.10.0
 
   extensions/pi-skill-mentions:
     devDependencies:
@@ -273,8 +273,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0
       '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
+        specifier: 1.10.0
+        version: 1.10.0
 
   extensions/pi-subagent:
     dependencies:
@@ -304,8 +304,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@types/proper-lockfile':
         specifier: ^4.1.4
         version: 4.1.4
@@ -323,8 +323,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-tui':
-        specifier: 1.8.0
-        version: 1.8.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@types/proper-lockfile':
         specifier: ^4.1.4
         version: 4.1.4
@@ -883,6 +883,10 @@ packages:
 
   '@earendil-works/pi-telemetry@1.9.0':
     resolution: {integrity: sha512-MJgw21PLcXRl2Gu1zLSgIY8zJIBum78+K548+qY5TIXuFDjrIk9IyMiLksbpGrA0sit94RFPASUClf8QSHRhwA==}
+    engines: {node: '>=22.19.0'}
+
+  '@earendil-works/pi-tui@1.10.0':
+    resolution: {integrity: sha512-EGXnXCExtIJ8Zl0VjSyeFz64rJ7Zu4Myheknr53R2AsfcPOrnoKbC1NlrNFK5H92B8S9SInXbOQVCMOWcsPIdg==}
     engines: {node: '>=22.19.0'}
 
   '@earendil-works/pi-tui@1.8.0':
@@ -6669,6 +6673,12 @@ snapshots:
   '@earendil-works/pi-telemetry@1.8.0': {}
 
   '@earendil-works/pi-telemetry@1.9.0': {}
+
+  '@earendil-works/pi-tui@1.10.0':
+    dependencies:
+      get-east-asian-width: 1.6.0
+      marked: 18.0.11
+      marked-cjk-friendly: 0.1.2(marked@18.0.11)
 
   '@earendil-works/pi-tui@1.8.0':
     dependencies:
